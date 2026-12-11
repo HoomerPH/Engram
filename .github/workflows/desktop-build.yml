@@ -1,10 +1,8 @@
 name: Desktop build
 
+# Manual test builds only; tagged releases go through release-signpath.yml
 on:
   workflow_dispatch:
-  push:
-    tags:
-      - "v*"
 
 jobs:
   build:

@@ -78,9 +78,9 @@ tray menu. Uninstall removes app files but leaves runtime data
   set TAURI_SIGNING_PRIVATE_KEY[_PATH] in CI). Startup check is wired
   and logs availability; it needs a real endpoint at
   updates.engram.example replaced in tauri.conf, plus download UI.
-- Code signing: scripts/sign.ps1 signs setup + both exes with
-  ENGRAM_SIGNING_THUMBPRINT (tested end-to-end with a self-signed cert;
-  public trust needs a purchased OV/EV certificate).
+- Code signing: open-source releases are signed for free via the
+  SignPath Foundation in CI (see ../docs/SIGNING.md); scripts/sign.ps1
+  remains for a commercial certificate.
 - macOS/Linux builds run in CI (.github/workflows/desktop-build.yml:
   windows/ubuntu/macos matrix) — not buildable on this Windows host.
 - Tray quit is implemented but not automatable in tests (native menu).

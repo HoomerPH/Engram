@@ -18,6 +18,7 @@ and a notepad UI where you can see and edit everything.
 - MCP over HTTP at POST /api/mcp
 - Desktop shell (Tauri) in desktop/ — see desktop/README.md
 - Agent harnesses (OpenCode, Claude Code, Cursor, VS Code, Claude Desktop, Windsurf/Devin, Zed, Kilo, Hermes, CommandCode, Codex): scripts/setup-mcp.ps1 or docs/MCP-SETUP.md
+- Open source (MIT, see LICENSE). Windows releases are Authenticode-signed for free via the SignPath Foundation — see docs/SIGNING.md
 
 ## Local first
 

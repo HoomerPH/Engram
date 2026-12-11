@@ -1,0 +1,111 @@
+name: Release (signed, Windows)
+
+# Builds the Windows bundle, submits the executables to SignPath for
+# Authenticode signing (free for open source via SignPath Foundation),
+# and drafts a GitHub release with the signed installer when a v* tag
+# is pushed. Without SignPath secrets the signing/publish steps are
+# skipped and only unsigned workflow artifacts are uploaded.
+# See docs/SIGNING.md for the one-time SignPath setup.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  release:
+    runs-on: windows-latest
+    env:
+      HAS_SIGNPATH: ${{ secrets.SIGNPATH_API_TOKEN != '' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo and Tauri CLI
+        uses: actions/cache@v4
+        id: tauri-cli-cache
+        with:
+          path: |
+            ~/.cargo/bin/cargo-tauri.exe
+            app/target
+            desktop/src-tauri/target
+          key: release-${{ runner.os }}-${{ hashFiles('app/Cargo.lock', 'desktop/src-tauri/Cargo.lock') }}
+
+      - name: Install Tauri CLI
+        if: steps.tauri-cli-cache.outputs.cache-hit != 'true'
+        run: cargo install tauri-cli --locked --version 2.13.0
+
+      - name: Build frontend assets
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Engram server (release)
+        working-directory: app
+        run: cargo build --release
+
+      - name: Stage sidecar binary
+        run: |
+          New-Item -ItemType Directory -Force desktop/src-tauri/binaries | Out-Null
+          Copy-Item app/target/release/engram.exe desktop/src-tauri/binaries/engram-x86_64-pc-windows-msvc.exe -Force
+
+      - name: Build Tauri bundle
+        working-directory: desktop/src-tauri
+        run: cargo tauri build
+
+      - name: Stage unsigned artifacts for signing
+        run: |
+          New-Item -ItemType Directory -Force signing-input | Out-Null
+          Copy-Item desktop/src-tauri/target/release/bundle/nsis/Engram_*-setup.exe signing-input/
+          Copy-Item desktop/src-tauri/target/release/engram-desktop.exe signing-input/
+          Copy-Item desktop/src-tauri/binaries/engram-x86_64-pc-windows-msvc.exe signing-input/engram.exe
+
+      - name: Upload unsigned artifact
+        id: upload-unsigned-artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: unsigned-windows
+          path: signing-input
+
+      - name: Submit to SignPath for signing
+        if: env.HAS_SIGNPATH == 'true'
+        uses: signpath/github-action-submit-signing-request@v3
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_SIGNING_POLICY_SLUG }}
+          artifact-configuration-slug: windows-exe
+          github-artifact-id: ${{ steps.upload-unsigned-artifact.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
+
+      - name: Publish draft GitHub release with signed installer
+        if: env.HAS_SIGNPATH == 'true' && startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          generate_release_notes: true
+          files: signed/*.exe
+
+      - name: Warn when SignPath is not configured
+        if: env.HAS_SIGNPATH != 'true'
+        run: 'Write-Host "SIGNPATH_API_TOKEN secret is not set - produced unsigned artifacts only. See docs/SIGNING.md."'
+
+      - name: Upload workflow artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-signed-or-unsigned
+          path: |
+            signed/*.exe
+            signing-input/*.exe
+          if-no-files-found: error

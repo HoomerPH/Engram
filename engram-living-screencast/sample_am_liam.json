@@ -1,0 +1,30 @@
+[
+ {
+  "id": "v01",
+  "text": "Your notes shouldn't live in someone else's cloud.",
+  "speed": 1.02,
+  "lang": "en-us",
+  "voice": "am_liam"
+ },
+ {
+  "id": "v03",
+  "text": "So I built Engram - one shared memory, on your machine, that you and your agents read and write together.",
+  "speed": 1.02,
+  "lang": "en-us",
+  "voice": "am_liam"
+ },
+ {
+  "id": "v05",
+  "text": "Then your agent writes back, over MCP, and the memory lands right here, on this note.",
+  "speed": 1.02,
+  "lang": "en-us",
+  "voice": "am_liam"
+ },
+ {
+  "id": "v06",
+  "text": "Correct it once, and Engram doesn't file a rule. It proposes a taste, with a confidence you can inspect.",
+  "speed": 1.02,
+  "lang": "en-us",
+  "voice": "am_liam"
+ }
+]

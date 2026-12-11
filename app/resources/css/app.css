@@ -1,0 +1,151 @@
+@font-face {
+    font-family: 'Geist';
+    src: url('../fonts/Geist.ttf') format('truetype');
+    font-weight: 100 900;
+    font-display: swap;
+}
+@font-face {
+    font-family: 'Geist Mono';
+    src: url('../fonts/GeistMono.ttf') format('truetype');
+    font-weight: 100 900;
+    font-display: swap;
+}
+@font-face {
+    font-family: 'Newsreader';
+    src: url('../fonts/Newsreader.ttf') format('truetype');
+    font-weight: 200 800;
+    font-display: swap;
+}
+
+@import 'tailwindcss';
+
+@source '../js';
+
+@source not '../../src';
+@source not '../../storage';
+@source not '../../target';
+
+:root {
+    --paper: #f0efe0;
+    --raised: #faf9ef;
+    --line: #d8d5c0;
+    --ink: #1f2a44;
+    --navy: #304b8e;
+    --blue: #4688bd;
+    --cyan: #83d7ea;
+}
+
+@media (prefers-color-scheme: dark) {
+    :root:not([data-theme]) {
+        --paper: #000000;
+        --raised: #111111;
+        --line: #2b2b2b;
+        --ink: #e5e5e5;
+        --navy: #ffffff;
+        --blue: #d4d4d4;
+        --cyan: #737373;
+    }
+}
+
+[data-theme='light'] {
+    --paper: #f0efe0;
+    --raised: #faf9ef;
+    --line: #d8d5c0;
+    --ink: #1f2a44;
+    --navy: #304b8e;
+    --blue: #4688bd;
+    --cyan: #83d7ea;
+}
+
+[data-theme='dim'] {
+    --paper: #e4e1d0;
+    --raised: #ece9d9;
+    --line: #c9c5af;
+    --ink: #1f2a44;
+    --navy: #3a4e85;
+    --blue: #3f78a8;
+    --cyan: #6fc4d8;
+}
+
+[data-theme='dark'] {
+    --paper: #000000;
+    --raised: #111111;
+    --line: #2b2b2b;
+    --ink: #e5e5e5;
+    --navy: #ffffff;
+    --blue: #d4d4d4;
+    --cyan: #737373;
+}
+
+@theme inline {
+    --font-sans: 'Geist', ui-sans-serif, system-ui, sans-serif;
+    --font-serif: 'Newsreader', ui-serif, Georgia, serif;
+    --font-mono: 'Geist Mono', ui-monospace, monospace;
+
+    --color-paper: var(--paper);
+    --color-raised: var(--raised);
+    --color-line: var(--line);
+    --color-ink: var(--ink);
+    --color-navy: var(--navy);
+    --color-blue: var(--blue);
+    --color-cyan: var(--cyan);
+}
+
+@layer base {
+    html {
+        color-scheme: light;
+    }
+
+    @media (prefers-color-scheme: dark) {
+        html:not([data-theme]) {
+            color-scheme: dark;
+        }
+    }
+
+    html[data-theme='dark'] {
+        color-scheme: dark;
+    }
+
+    body {
+        @apply bg-paper font-sans text-ink antialiased;
+    }
+}
+
+@layer components {
+    .prose-note {
+        @apply font-serif text-[16px] leading-[1.7] text-ink;
+    }
+    .prose-note > * + * {
+        @apply mt-4;
+    }
+    .prose-note h1 {
+        @apply font-serif text-[28px] font-medium text-navy;
+    }
+    .prose-note h2 {
+        @apply font-serif text-[22px] font-medium text-navy;
+    }
+    .prose-note h3 {
+        @apply font-serif text-[18px] font-semibold text-navy;
+    }
+    .prose-note a {
+        @apply text-blue underline;
+    }
+    .prose-note code {
+        @apply rounded-[4px] bg-navy/10 px-1 py-0.5 font-mono text-[13px];
+    }
+    .prose-note pre {
+        @apply overflow-x-auto rounded-[10px] bg-navy p-4 text-paper;
+    }
+    .prose-note pre code {
+        @apply bg-transparent p-0 text-[13px] text-paper;
+    }
+    .prose-note blockquote {
+        @apply border-l-2 border-cyan pl-4 text-navy italic;
+    }
+    .prose-note ul {
+        @apply list-disc pl-6;
+    }
+    .prose-note ol {
+        @apply list-decimal pl-6;
+    }
+}

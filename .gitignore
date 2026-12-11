@@ -1,0 +1,7 @@
+/app/target
+/app/node_modules
+
+# Screencast render intermediates (canonical film + poster are committed)
+engram-living-screencast/out/
+engram-living-screencast/*.part.mp4
+engram-living-screencast/mix.wav

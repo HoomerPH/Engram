@@ -1,0 +1,56 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Engram",
+  "version": "0.1.0",
+  "identifier": "com.engram.desktop",
+  "build": {
+    "beforeDevCommand": "",
+    "beforeBuildCommand": "",
+    "devUrl": "http://127.0.0.1:8000",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "Engram",
+        "width": 1400,
+        "height": 900,
+        "visible": false
+      }
+    ]
+  },
+  "bundle": {
+    "active": true,
+    "targets": [
+      "nsis"
+    ],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.icns",
+      "icons/icon.ico"
+    ],
+    "externalBin": [
+      "binaries/engram"
+    ],
+    "resources": {
+      "../../app/public/build": "public/build",
+      "../../app/public/favicon.ico": "public/favicon.ico",
+      "../../app/database": "database",
+      "../../app/resources/views": "resources/views"
+    }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDBGOTJGRTBCOUQyODYyNzYKUldSMllpaWRDLzZTRDNHSEhwTDZua0k5cVhncVpUMnZwRUxybE1xQ3NHSUpTbElLUmw2bm9VdUsK",
+      "endpoints": [
+        "https://updates.engram.example/engram/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
+    }
+  }
+}

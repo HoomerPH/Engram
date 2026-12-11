@@ -1,0 +1,8 @@
+Engram living-screencast launch film. The Engram interface and the pixel mascot "Pip"
+are original work drawn in code for this film (no screenshots).
+Voice: Kokoro-82M (hexgrad, Apache 2.0) via kokoro-onnx, voice af_bella (female narrator, speed 1.02); alternates auditioned in voices-alt/ (af_sarah, af_heart, af_nicole, bf_isabella, am_fenrir, am_puck, am_liam, bm_george, am_michael). Checked with faster-whisper medium.en.
+Fonts (SIL OFL 1.1): Inter (Rasmus Andersson), Newsreader (Production Type), JetBrains Mono (JetBrains). Licences in fonts/.
+Piano: "Salamander Grand Piano V3" by Alexander Holm, licensed under CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/)
+Drums: "MuldjordKit" by Lars Muldjord (drumgizmo.org), FreePats version, licensed under CC BY 4.0 (https://creativecommons.org/licenses/by/4.0/)
+Samples (CC0): Karoryfer Samples / sfzinstruments (jazz bass), VS Chamber Orchestra: Community Edition and Versilian Community Sample Library (Versilian Studios) — glockenspiel, claps, shaker.
+Chiptune mascot voice, UI foley and all synthesised effects: sound.py in this folder.

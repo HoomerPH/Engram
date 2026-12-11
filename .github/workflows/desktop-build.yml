@@ -1,0 +1,84 @@
+name: Desktop build
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: windows-latest
+            target: x86_64-pc-windows-msvc
+          - platform: ubuntu-22.04
+            target: x86_64-unknown-linux-gnu
+          - platform: macos-14
+            target: aarch64-apple-darwin
+    runs-on: ${{ matrix.platform }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Setup Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            app/target
+            desktop/src-tauri/target
+          key: ${{ matrix.platform }}-${{ matrix.target }}-${{ hashFiles('app/Cargo.lock', 'desktop/src-tauri/Cargo.toml') }}
+
+      - name: Install Linux dependencies
+        if: matrix.platform == 'ubuntu-22.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev patchelf
+
+      - name: Build frontend assets
+        working-directory: app
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build Engram server (release)
+        working-directory: app
+        run: cargo build --release --target ${{ matrix.target }}
+
+      - name: Stage sidecar binary
+        shell: bash
+        run: |
+          ext=""
+          if [ "${{ matrix.platform }}" = "windows-latest" ]; then ext=".exe"; fi
+          mkdir -p desktop/src-tauri/binaries
+          cp "app/target/${{ matrix.target }}/release/engram${ext}" "desktop/src-tauri/binaries/engram-${{ matrix.target }}${ext}"
+
+      - name: Build Tauri app
+        uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        with:
+          projectPath: desktop/src-tauri
+          tauriScript: cargo tauri
+          args: --target ${{ matrix.target }}
+
+      - name: Upload bundle artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: desktop-${{ matrix.platform }}-${{ matrix.target }}
+          path: desktop/src-tauri/target/${{ matrix.target }}/release/bundle/**
+          if-no-files-found: error

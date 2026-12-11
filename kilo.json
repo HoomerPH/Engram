@@ -1,0 +1,9 @@
+{
+  "mcp": {
+    "engram": {
+      "type": "remote",
+      "url": "http://localhost:8000/api/mcp",
+      "enabled": true
+    }
+  }
+}

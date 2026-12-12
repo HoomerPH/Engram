@@ -1,18 +1,20 @@
+use std::collections::HashMap;
 use std::error::Error;
-use std::net::TcpStream;
+use std::fs::OpenOptions;
 use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::ManagerExt as AutostartManagerExt;
 use tauri_plugin_dialog::DialogExt;
-use tauri_plugin_shell::{ShellExt, process::{CommandChild, CommandEvent}};
 use tauri_plugin_updater::UpdaterExt;
 
-struct EngramSidecar(Mutex<Option<CommandChild>>);
+// Supervisor state lives with the supervisor block below.
 
 /// Where the server runs from (its working directory must contain
 /// .env, public/, database/, resources/, storage/):
@@ -29,12 +31,17 @@ fn server_home() -> PathBuf {
             // Dev builds also copy resources + the sidecar into
             // target/, so a bundled layout must not be under target/.
             let in_target_dir = dir.components().any(|c| c.as_os_str() == "target");
-            if !in_target_dir && dir.join("public/build").exists() && dir.join("engram.exe").exists() {
+            if !in_target_dir
+                && dir.join("public/build").exists()
+                && dir.join("engram.exe").exists()
+            {
                 return dir.to_path_buf();
             }
         }
     }
-    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").join("app");
+    let dev = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .join("app");
     if dev.exists() {
         return dev;
     }
@@ -106,11 +113,23 @@ const BASE64: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123
 fn base64_encode(bytes: &[u8]) -> String {
     let mut out = String::new();
     for chunk in bytes.chunks(3) {
-        let b = [chunk[0], *chunk.get(1).unwrap_or(&0), *chunk.get(2).unwrap_or(&0)];
+        let b = [
+            chunk[0],
+            *chunk.get(1).unwrap_or(&0),
+            *chunk.get(2).unwrap_or(&0),
+        ];
         out.push(BASE64[(b[0] >> 2) as usize] as char);
         out.push(BASE64[(((b[0] & 0x3) << 4) | (b[1] >> 4)) as usize] as char);
-        out.push(if chunk.len() > 1 { BASE64[(((b[1] & 0xf) << 2) | (b[2] >> 6)) as usize] as char } else { '=' });
-        out.push(if chunk.len() > 2 { BASE64[(b[2] & 0x3f) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 1 {
+            BASE64[(((b[1] & 0xf) << 2) | (b[2] >> 6)) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            BASE64[(b[2] & 0x3f) as usize] as char
+        } else {
+            '='
+        });
     }
     out
 }
@@ -143,183 +162,463 @@ fn ensure_server_home(app: &AppHandle, home: &Path) -> Result<bool, Box<dyn Erro
     ensure_vault(&vault)?;
     let template = env_template(&random_app_key(), &vault);
     std::fs::write(&env_path, template)?;
-    eprintln!("[engram-desktop] first run: generated {} (vault: {})", env_path.display(), vault.display());
+    eprintln!(
+        "[engram-desktop] first run: generated {} (vault: {})",
+        env_path.display(),
+        vault.display()
+    );
     Ok(true)
 }
 
-/// Run the sidecar migrate command when the database cannot exist yet
-/// (fresh env file, or no sqlite file on disk).
-fn ensure_migrated(home: &Path, generated: bool) {
-    let db = home.join("storage/app/engram.sqlite");
-    if !generated && db.exists() {
+// ---------------------------------------------------------------------------
+// Project supervisor: one server process per registered project.
+//
+// The registry and central stores are owned by the server binary
+// (project:init / project:rm). The supervisor reads the registry,
+// spawns per-instance sidecars with instance env, restarts them
+// with backoff, and reconciles whenever the registry changes.
+// ---------------------------------------------------------------------------
+
+fn engram_home() -> PathBuf {
+    if let Ok(home) = std::env::var("ENGRAM_HOME") {
+        if !home.trim().is_empty() {
+            return PathBuf::from(home);
+        }
+    }
+    let base = std::env::var("HOME")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .or_else(|| std::env::var("USERPROFILE").ok())
+        .unwrap_or_else(|| ".".to_string());
+    PathBuf::from(base).join(".engram")
+}
+
+fn fwd(path: &Path) -> String {
+    let slashed = path.to_string_lossy().replace('\\', "/");
+    slashed.strip_prefix("//?/").unwrap_or(&slashed).to_string()
+}
+
+#[derive(Clone, Debug)]
+struct ProjectEntry {
+    slug: String,
+    port: u16,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ProjectStatus {
+    Running,
+    Restarting,
+    Down,
+}
+
+impl ProjectStatus {
+    fn label(self) -> &'static str {
+        match self {
+            ProjectStatus::Running => "running",
+            ProjectStatus::Restarting => "restarting",
+            ProjectStatus::Down => "down",
+        }
+    }
+}
+
+struct ManagedProject {
+    entry: ProjectEntry,
+    child: Option<Child>,
+    restarts: u32,
+    next_attempt: Option<Instant>,
+    intentional_stop: bool,
+}
+
+impl ManagedProject {
+    fn status(&self) -> ProjectStatus {
+        if self.child.is_some() {
+            ProjectStatus::Running
+        } else if self.next_attempt.is_some() {
+            ProjectStatus::Restarting
+        } else {
+            ProjectStatus::Down
+        }
+    }
+}
+
+#[derive(Default)]
+struct SupervisorInner {
+    projects: HashMap<String, ManagedProject>,
+    last_menu_signature: String,
+    window_ready: bool,
+}
+
+struct Supervisor(Mutex<SupervisorInner>);
+
+fn load_entries(home: &Path) -> Vec<ProjectEntry> {
+    let Ok(content) = std::fs::read_to_string(home.join("registry.json")) else {
+        return Vec::new();
+    };
+    let Ok(value) = serde_json::from_str::<Value>(&content) else {
+        return Vec::new();
+    };
+    let Some(projects) = value.get("projects").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    projects
+        .iter()
+        .filter_map(|item| {
+            let slug = item.get("slug")?.as_str()?.to_string();
+            let port = u16::try_from(item.get("port")?.as_u64()?).ok()?;
+            Some(ProjectEntry { slug, port })
+        })
+        .collect()
+}
+
+fn instance_dir(home: &Path, slug: &str) -> PathBuf {
+    home.join("projects").join(slug)
+}
+
+/// Mirror of the server binary instance_env: process env beats
+/// the bundled .env, so each instance gets its own port, vault
+/// and database while sharing the server home (assets, APP_KEY).
+fn instance_env(home: &Path, entry: &ProjectEntry) -> Vec<(String, String)> {
+    let dir = instance_dir(home, &entry.slug);
+    let db = fwd(&dir.join("engram.sqlite"));
+    vec![
+        ("ENGRAM_HOME".to_string(), fwd(home)),
+        ("ENGRAM_SLUG".to_string(), entry.slug.clone()),
+        ("SERVER_HOST".to_string(), "127.0.0.1".to_string()),
+        ("SERVER_PORT".to_string(), entry.port.to_string()),
+        (
+            "APP_URL".to_string(),
+            format!("http://127.0.0.1:{}", entry.port),
+        ),
+        ("VAULT_PATH".to_string(), fwd(&dir.join("vault"))),
+        ("DB_DATABASE".to_string(), db.clone()),
+        (
+            "DATABASE_URL".to_string(),
+            format!("sqlite://{db}?mode=rwc&journal_mode=wal&synchronous=normal&busy_timeout=5000"),
+        ),
+    ]
+}
+
+fn backoff_delay(restarts: u32) -> Duration {
+    let shift = restarts.min(6);
+    Duration::from_secs(1u64 << shift).min(Duration::from_secs(60))
+}
+
+fn run_sidecar_once(
+    server_home_path: &Path,
+    home: &Path,
+    args: &[String],
+    envs: Vec<(String, String)>,
+) -> bool {
+    let exe = sidecar_exe_path(server_home_path);
+    let mut command = Command::new(&exe);
+    command
+        .args(args)
+        .current_dir(server_home_path)
+        .env("ENGRAM_HOME", fwd(home))
+        .envs(envs);
+    match command.status() {
+        Ok(status) => status.success(),
+        Err(error) => {
+            eprintln!("[engram-desktop] could not run {}: {error}", exe.display());
+            false
+        }
+    }
+}
+
+fn spawn_project(server_home_path: &Path, home: &Path, managed: &mut ManagedProject) {
+    let entry = managed.entry.clone();
+    let dir = instance_dir(home, &entry.slug);
+    let db = dir.join("engram.sqlite");
+    if !db.exists() {
+        let migrated = run_sidecar_once(
+            server_home_path,
+            home,
+            &["migrate".to_string()],
+            instance_env(home, &entry),
+        );
+        if !migrated {
+            eprintln!(
+                "[engram-desktop] migration failed for {}; will retry",
+                entry.slug
+            );
+            managed.next_attempt = Some(Instant::now() + backoff_delay(managed.restarts + 1));
+            return;
+        }
+    }
+    if let Err(error) = std::fs::create_dir_all(dir.join("vault")) {
+        eprintln!(
+            "[engram-desktop] could not create {}: {error}",
+            dir.display()
+        );
+        managed.next_attempt = Some(Instant::now() + backoff_delay(managed.restarts + 1));
         return;
     }
-    let exe = sidecar_exe_path(home);
-    eprintln!("[engram-desktop] running migrations ({})", exe.display());
-    match std::process::Command::new(&exe).arg("migrate").current_dir(home).output() {
-        Ok(output) => {
-            eprint!("[engram] {}", String::from_utf8_lossy(&output.stdout));
-            eprint!("[engram] {}", String::from_utf8_lossy(&output.stderr));
-            if !output.status.success() {
-                eprintln!("[engram-desktop] migrate failed with status {}; server start will likely fail", output.status);
-            }
+    let log_path = dir.join("server.log");
+    let stdout = OpenOptions::new().create(true).append(true).open(&log_path);
+    let stderr = OpenOptions::new().create(true).append(true).open(&log_path);
+    let (Ok(stdout), Ok(stderr)) = (stdout, stderr) else {
+        eprintln!(
+            "[engram-desktop] could not open {} for logs",
+            log_path.display()
+        );
+        managed.next_attempt = Some(Instant::now() + backoff_delay(managed.restarts + 1));
+        return;
+    };
+    let exe = sidecar_exe_path(server_home_path);
+    let spawned = Command::new(&exe)
+        .current_dir(server_home_path)
+        .envs(instance_env(home, &entry))
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout))
+        .stderr(Stdio::from(stderr))
+        .spawn();
+    match spawned {
+        Ok(child) => {
+            eprintln!(
+                "[engram-desktop] {} serving on http://127.0.0.1:{}",
+                entry.slug, entry.port
+            );
+            managed.child = Some(child);
+            managed.next_attempt = None;
         }
-        Err(error) => eprintln!("[engram-desktop] could not run migrate: {error}"),
-    }
-}
-
-/// Endpoint from the server-home env file: SERVER_HOST/SERVER_PORT
-/// win, then APP_URL host/port, then 127.0.0.1:8000.
-fn configured_endpoint(home: &Path) -> (String, u16) {
-    let mut host = "127.0.0.1".to_string();
-    let mut port: u16 = 8000;
-    let mut saw_host = false;
-    let mut saw_port = false;
-    let mut app_url_host: Option<String> = None;
-    let mut app_url_port: Option<u16> = None;
-    if let Ok(content) = std::fs::read_to_string(home.join(".env")) {
-        for line in content.lines() {
-            if let Some(value) = line.strip_prefix("SERVER_HOST=") {
-                if !value.trim().is_empty() {
-                    host = value.trim().to_string();
-                    saw_host = true;
-                }
-            } else if let Some(value) = line.strip_prefix("SERVER_PORT=") {
-                if let Ok(parsed) = value.trim().parse::<u16>() {
-                    if parsed > 0 {
-                        port = parsed;
-                        saw_port = true;
-                    }
-                }
-            } else if let Some(value) = line.strip_prefix("APP_URL=") {
-                let authority = value.trim().split("://").nth(1).unwrap_or("").split('/').next().unwrap_or("");
-                if let Some((h, p)) = authority.rsplit_once(':') {
-                    if let Ok(parsed) = p.parse::<u16>() {
-                        app_url_host = Some(h.to_string());
-                        app_url_port = Some(parsed);
-                    }
-                } else if !authority.is_empty() {
-                    app_url_host = Some(authority.to_string());
-                }
-            }
-        }
-    }
-    if !saw_host {
-        if let Some(h) = app_url_host {
-            host = h;
-        }
-    }
-    if !saw_port {
-        if let Some(p) = app_url_port {
-            port = p;
-        }
-    }
-    (host, port)
-}
-
-/// Poll until the sidecar accepts TCP connections on host:port.
-fn wait_for_server(host: &str, port: u16) -> bool {
-    for _ in 0..60 {
-        if TcpStream::connect((host, port)).is_ok() {
-            return true;
-        }
-        std::thread::sleep(Duration::from_millis(500));
-    }
-    false
-}
-
-fn spawn_sidecar(app: &AppHandle, home: &Path) -> Result<(), Box<dyn Error>> {
-    let shell = app.shell();
-    let (mut rx, child) = shell
-        .sidecar("engram")
-        .map_err(|e| Box::<dyn Error>::from(e.to_string()))?
-        .current_dir(home)
-        .spawn()
-        .map_err(|e| Box::<dyn Error>::from(e.to_string()))?;
-
-    tauri::async_runtime::spawn(async move {
-        while let Some(event) = rx.recv().await {
-            match event {
-                CommandEvent::Stdout(bytes) => {
-                    eprint!("[engram] {}", String::from_utf8_lossy(&bytes))
-                }
-                CommandEvent::Stderr(bytes) => {
-                    eprint!("[engram] {}", String::from_utf8_lossy(&bytes))
-                }
-                CommandEvent::Terminated(payload) => {
-                    eprintln!("[engram] sidecar exited: {:?}", payload.code);
-                }
-                _ => {}
-            }
-        }
-    });
-
-    if let Some(state) = app.try_state::<EngramSidecar>() {
-        let mut slot = state.0.lock().map_err(|_| Box::<dyn Error>::from("sidecar state lock poisoned"))?;
-        *slot = Some(child);
-    }
-    Ok(())
-}
-
-fn stop_sidecar(app: &AppHandle) {
-    if let Some(state) = app.try_state::<EngramSidecar>() {
-        if let Ok(mut slot) = state.0.lock() {
-            if let Some(child) = slot.take() {
-                let _ = child.kill();
-            }
+        Err(error) => {
+            eprintln!("[engram-desktop] could not spawn {}: {error}", entry.slug);
+            managed.next_attempt = Some(Instant::now() + backoff_delay(managed.restarts + 1));
         }
     }
 }
 
-fn update_env_vault_path(home: &Path, vault: &Path) -> std::io::Result<()> {
-    let env_path = home.join(".env");
-    let vault_fwd = vault.to_string_lossy().replace('\\', "/");
-    let existing = std::fs::read_to_string(&env_path).unwrap_or_default();
-    let mut found = false;
-    let mut lines: Vec<String> = Vec::new();
-    for line in existing.lines() {
-        if let Some(rest) = line.strip_prefix("VAULT_PATH=") {
-            let _ = rest;
-            lines.push(format!("VAULT_PATH={vault_fwd}"));
-            found = true;
-        } else {
-            lines.push(line.to_string());
-        }
+fn stop_managed(managed: &mut ManagedProject) {
+    managed.intentional_stop = true;
+    if let Some(mut child) = managed.child.take() {
+        let _ = child.kill();
+        let _ = child.wait();
     }
-    if !found {
-        lines.push(format!("VAULT_PATH={vault_fwd}"));
-    }
-    std::fs::write(&env_path, lines.join("\n") + "\n")
 }
 
-/// Point the server at a different vault: stop the sidecar, rewrite
-/// VAULT_PATH in the home env file, seed the new vault if needed,
-/// respawn, and surface the window once it answers.
-fn switch_vault(app: &AppHandle, new_vault: PathBuf) {
-    let home = server_home();
-    eprintln!("[engram-desktop] switching vault to {}", new_vault.display());
-    stop_sidecar(app);
-    std::thread::sleep(Duration::from_millis(500));
-    if let Err(error) = ensure_vault(&new_vault) {
-        eprintln!("[engram-desktop] could not prepare vault {}: {error}", new_vault.display());
+fn slugify(text: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
     }
-    if let Err(error) = update_env_vault_path(&home, &new_vault) {
-        eprintln!("[engram-desktop] could not update VAULT_PATH in {}.env: {error}", home.display());
+    out.trim_matches('-').to_string()
+}
+
+fn start_hidden() -> bool {
+    std::env::args().any(|arg| arg == "--hidden")
+}
+
+fn navigate_to(app: &AppHandle, port: u16) {
+    if let Some(window) = app.get_webview_window("main") {
+        if let Ok(url) = tauri::Url::parse(&format!("http://127.0.0.1:{port}")) {
+            let _ = window.navigate(url);
+        }
+        if !start_hidden() {
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
     }
-    match spawn_sidecar(app, &home) {
-        Ok(()) => {
-            let (host, port) = configured_endpoint(&home);
-            if wait_for_server(&host, port) {
-                eprintln!("[engram-desktop] server restarted on new vault at http://{host}:{port}");
+}
+
+fn build_tray_menu(
+    app: &AppHandle,
+    snapshot: &[(String, u16, ProjectStatus)],
+    autostart_enabled: bool,
+) -> Result<Menu<tauri::Wry>, Box<dyn Error>> {
+    let menu = Menu::new(app)?;
+    let header = MenuItem::with_id(
+        app,
+        "projects-header",
+        "Engram Projects",
+        false,
+        None::<&str>,
+    )?;
+    menu.append(&header)?;
+    if snapshot.is_empty() {
+        let empty = MenuItem::with_id(
+            app,
+            "projects-empty",
+            "No projects registered - use Register Project below",
+            false,
+            None::<&str>,
+        )?;
+        menu.append(&empty)?;
+    } else {
+        for (slug, port, status) in snapshot {
+            let label = format!("{slug} ({}, port {port})", status.label());
+            let item = MenuItem::with_id(
+                app,
+                format!("project:open:{slug}"),
+                label,
+                true,
+                None::<&str>,
+            )?;
+            menu.append(&item)?;
+        }
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    let register = MenuItem::with_id(
+        app,
+        "register-project",
+        "Register Project...",
+        true,
+        None::<&str>,
+    )?;
+    menu.append(&register)?;
+    for (slug, _, _) in snapshot {
+        let remove = MenuItem::with_id(
+            app,
+            format!("project:unregister:{slug}"),
+            format!("Unregister {slug}..."),
+            true,
+            None::<&str>,
+        )?;
+        menu.append(&remove)?;
+    }
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    let autostart = CheckMenuItem::with_id(
+        app,
+        "autostart",
+        "Start on Login",
+        true,
+        autostart_enabled,
+        None::<&str>,
+    )?;
+    menu.append(&autostart)?;
+    menu.append(&PredefinedMenuItem::separator(app)?)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Engram", true, None::<&str>)?;
+    menu.append(&quit)?;
+    Ok(menu)
+}
+
+fn supervisor_tick(app: &AppHandle) {
+    let Some(state) = app.try_state::<Supervisor>() else {
+        return;
+    };
+    let server_home_path = server_home();
+    let home = engram_home();
+    let entries = load_entries(&home);
+
+    let mut navigate_port: Option<u16> = None;
+    let mut snapshot: Vec<(String, u16, ProjectStatus)> = Vec::new();
+    let mut signature = String::new();
+    let menu_changed = {
+        let Ok(mut inner) = state.0.lock() else {
+            return;
+        };
+        let slugs: Vec<String> = entries.iter().map(|entry| entry.slug.clone()).collect();
+        inner.projects.retain(|slug, managed| {
+            if slugs.contains(slug) {
+                true
             } else {
-                eprintln!("[engram-desktop] server did not answer after vault switch");
+                eprintln!("[engram-desktop] {slug} unregistered; stopping its server");
+                stop_managed(managed);
+                false
             }
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.navigate(tauri::Url::parse(&format!("http://{host}:{port}")).expect("valid URL"));
+        });
+        for entry in &entries {
+            match inner.projects.get_mut(&entry.slug) {
+                None => {
+                    let mut managed = ManagedProject {
+                        entry: entry.clone(),
+                        child: None,
+                        restarts: 0,
+                        next_attempt: None,
+                        intentional_stop: false,
+                    };
+                    spawn_project(&server_home_path, &home, &mut managed);
+                    inner.projects.insert(entry.slug.clone(), managed);
+                }
+                Some(managed) => {
+                    if managed.entry.port != entry.port {
+                        stop_managed(managed);
+                        managed.entry = entry.clone();
+                        managed.restarts = 0;
+                        managed.next_attempt = None;
+                        spawn_project(&server_home_path, &home, managed);
+                    } else {
+                        let exited = match managed.child.as_mut() {
+                            Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+                            None => false,
+                        };
+                        if exited {
+                            managed.child = None;
+                            if managed.intentional_stop {
+                                managed.intentional_stop = false;
+                            } else {
+                                managed.restarts += 1;
+                                managed.next_attempt =
+                                    Some(Instant::now() + backoff_delay(managed.restarts));
+                                eprintln!(
+                                    "[engram-desktop] {} exited; restart #{} in {:?}",
+                                    managed.entry.slug,
+                                    managed.restarts,
+                                    backoff_delay(managed.restarts)
+                                );
+                            }
+                        }
+                        if managed.child.is_none() {
+                            let due = managed
+                                .next_attempt
+                                .map(|at| Instant::now() >= at)
+                                .unwrap_or(true);
+                            if due {
+                                spawn_project(&server_home_path, &home, managed);
+                            }
+                        }
+                    }
+                }
             }
-            show_window(app);
         }
-        Err(error) => eprintln!("[engram-desktop] could not restart server on new vault: {error}"),
+        if !inner.window_ready {
+            if let Some(first) = entries.first() {
+                navigate_port = Some(first.port);
+                inner.window_ready = true;
+            }
+        }
+        let mut keys: Vec<&String> = inner.projects.keys().collect();
+        keys.sort();
+        for slug in keys {
+            let managed = &inner.projects[slug];
+            let status = managed.status();
+            signature.push_str(&format!(
+                "{}:{}:{:?}:{};",
+                slug, managed.entry.port, status, managed.restarts
+            ));
+            snapshot.push((slug.clone(), managed.entry.port, status));
+        }
+        let changed = inner.last_menu_signature != signature;
+        inner.last_menu_signature = signature;
+        changed
+    };
+
+    if let Some(port) = navigate_port {
+        navigate_to(app, port);
+    }
+    if menu_changed {
+        let enabled = app.autolaunch().is_enabled().unwrap_or(false);
+        if let Ok(menu) = build_tray_menu(app, &snapshot, enabled) {
+            if let Some(tray) = app.tray_by_id("main") {
+                let _ = tray.set_menu(Some(menu));
+            }
+        }
+    }
+}
+
+fn stop_all_projects(app: &AppHandle) {
+    if let Some(state) = app.try_state::<Supervisor>() {
+        if let Ok(mut inner) = state.0.lock() {
+            for managed in inner.projects.values_mut() {
+                stop_managed(managed);
+            }
+        }
     }
 }
 
@@ -336,7 +635,6 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             show_window(app);
         }))
-        .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
@@ -354,60 +652,91 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
             let home = server_home();
-            let generated = ensure_server_home(&handle, &home)?;
-            ensure_migrated(&home, generated);
+            let _ = ensure_server_home(&handle, &home)?;
+            app.manage(Supervisor(Mutex::new(SupervisorInner::default())));
 
             let tray_icon = app.default_window_icon().cloned();
-            let open_item = MenuItem::with_id(app, "open", "Open Engram", true, None::<&str>)?;
-            let vault_item = MenuItem::with_id(app, "choose-vault", "Choose Vault…", true, None::<&str>)?;
-            let autostart_item = CheckMenuItem::with_id(
-                app,
-                "autostart",
-                "Start on Login",
-                true,
-                handle.autolaunch().is_enabled().unwrap_or(false),
-                None::<&str>,
-            )?;
-            let quit_item = MenuItem::with_id(app, "quit", "Quit Engram", true, None::<&str>)?;
-            let menu = Menu::with_items(
-                app,
-                &[&open_item, &vault_item, &autostart_item, &PredefinedMenuItem::separator(app)?, &quit_item],
-            )?;
-            let autostart_for_menu = autostart_item.clone();
+            let initial: Vec<(String, u16, ProjectStatus)> = load_entries(&engram_home())
+                .iter()
+                .map(|entry| (entry.slug.clone(), entry.port, ProjectStatus::Down))
+                .collect();
+            let autostart_enabled = handle.autolaunch().is_enabled().unwrap_or(false);
+            let menu = build_tray_menu(&handle, &initial, autostart_enabled)?;
             let mut tray_builder = TrayIconBuilder::with_id("main")
                 .menu(&menu)
                 .tooltip("Engram — local memory")
-                .on_menu_event(move |app, event| match event.id().as_ref() {
-                    "open" => show_window(app),
-                    "quit" => app.exit(0),
-                    "autostart" => {
+                .on_menu_event(move |app, event| {
+                    let id = event.id().as_ref();
+                    if id == "quit" {
+                        app.exit(0);
+                    } else if id == "autostart" {
                         let manager = app.autolaunch();
                         let enabled = manager.is_enabled().unwrap_or(false);
-                        let result = if enabled { manager.disable() } else { manager.enable() };
-                        match result {
+                        match if enabled { manager.disable() } else { manager.enable() } {
                             Ok(()) => {
-                                let _ = autostart_for_menu.set_checked(!enabled);
                                 eprintln!("[engram-desktop] autostart {}", if enabled { "disabled" } else { "enabled" });
+                                if let Some(state) = app.try_state::<Supervisor>() {
+                                    if let Ok(mut inner) = state.0.lock() {
+                                        inner.last_menu_signature.clear();
+                                    }
+                                }
+                                supervisor_tick(app);
                             }
                             Err(error) => eprintln!("[engram-desktop] autostart toggle failed: {error}"),
                         }
-                    }
-                    "choose-vault" => {
-                        let handle = app.clone();
-                        handle
+                    } else if id == "register-project" {
+                        let app_handle = app.clone();
+                        app_handle
                             .dialog()
                             .file()
-                            .set_title("Choose Engram Vault Folder")
+                            .set_title("Choose Project Repo Folder")
                             .pick_folder(move |picked| {
                                 if let Some(picked) = picked {
-                                    match picked.into_path() {
-                                        Ok(vault) => switch_vault(&handle, vault),
-                                        Err(error) => eprintln!("[engram-desktop] invalid vault folder picked: {error}"),
+                                    if let Ok(repo) = picked.into_path() {
+                                        let name = repo
+                                            .file_name()
+                                            .map(|n| n.to_string_lossy().to_string())
+                                            .unwrap_or_else(|| "project".to_string());
+                                        let slug = slugify(&name);
+                                        let slug = if slug.is_empty() { "project".to_string() } else { slug };
+                                        let home = server_home();
+                                        let engram = engram_home();
+                                        let repo_arg = format!("--repo={}", repo.display());
+                                        std::thread::spawn(move || {
+                                            let args: Vec<String> =
+                                                vec!["project:init".to_string(), slug, repo_arg];
+                                            let ok = run_sidecar_once(&home, &engram, &args, Vec::new());
+                                            eprintln!("[engram-desktop] project register finished: {ok}");
+                                        });
                                     }
                                 }
                             });
+                    } else if let Some(slug) = id.strip_prefix("project:open:") {
+                        let slug = slug.to_string();
+                        let mut port_found: Option<u16> = None;
+                        if let Some(state) = app.try_state::<Supervisor>() {
+                            if let Ok(mut inner) = state.0.lock() {
+                                if let Some(managed) = inner.projects.get_mut(&slug) {
+                                    port_found = Some(managed.entry.port);
+                                    if managed.child.is_none() {
+                                        managed.next_attempt = Some(Instant::now());
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(port) = port_found {
+                            navigate_to(app, port);
+                        }
+                    } else if let Some(slug) = id.strip_prefix("project:unregister:") {
+                        let slug = slug.to_string();
+                        let home = server_home();
+                        let engram = engram_home();
+                        std::thread::spawn(move || {
+                            let args: Vec<String> = vec!["project:rm".to_string(), slug];
+                            let ok = run_sidecar_once(&home, &engram, &args, Vec::new());
+                            eprintln!("[engram-desktop] project unregister finished: {ok}");
+                        });
                     }
-                    _ => {}
                 })
                 .on_tray_icon_event(|tray, event| {
                     if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } = event {
@@ -419,19 +748,12 @@ pub fn run() {
             }
             tray_builder.build(app)?;
 
-            app.manage(EngramSidecar(Mutex::new(None)));
-            spawn_sidecar(app.handle(), &home)?;
+            let tick_handle = handle.clone();
+            std::thread::spawn(move || loop {
+                supervisor_tick(&tick_handle);
+                std::thread::sleep(Duration::from_secs(1));
+            });
 
-            let (host, port) = configured_endpoint(&home);
-            if wait_for_server(&host, port) {
-                eprintln!("[engram-desktop] server is up at http://{host}:{port} (home: {})", home.display());
-            } else {
-                eprintln!("[engram-desktop] server did not answer within 30s; showing window anyway");
-            }
-
-            if let Some(window) = app.get_webview_window("main") {
-                let _ = window.navigate(tauri::Url::parse(&format!("http://{host}:{port}")).expect("valid URL"));
-            }
             let start_hidden = std::env::args().any(|arg| arg == "--hidden");
             if start_hidden {
                 eprintln!("[engram-desktop] started hidden (autostart); use the tray icon to open");
@@ -458,13 +780,7 @@ pub fn run() {
 
     app.run(|app_handle, event| {
         if let RunEvent::Exit = event {
-            if let Some(state) = app_handle.try_state::<EngramSidecar>() {
-                if let Ok(mut guard) = state.0.lock() {
-                    if let Some(child) = guard.take() {
-                        let _ = child.kill();
-                    }
-                }
-            }
+            stop_all_projects(app_handle);
         }
     });
 }

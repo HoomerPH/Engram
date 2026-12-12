@@ -14,5 +14,6 @@ pub use app::{configure, create};
 pub mod context;
 pub mod embed;
 pub mod exporter;
+pub mod projects;
 pub mod taste;
 pub mod vault;

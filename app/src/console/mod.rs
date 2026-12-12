@@ -1,6 +1,7 @@
 mod demo;
 mod embed;
 mod inspire;
+mod projects;
 mod vault;
 
 use laravel::schedule::{self, Schedule};

@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
 """Configure MCP clients (harnesses) to talk to a running Engram server.
 
-Engram serves MCP over HTTP at http://localhost:8000/api/mcp. This
-script merges an "engram" entry into each harness's own config file
-(project-local configs for Claude Code / Cursor / VS Code / OpenCode,
-per-user configs for Claude Desktop / Windsurf / Devin), preserving
-any other servers already configured. Zed's settings file is JSONC,
-so for Zed it only prints the snippet to paste.
+Engram runs one instance per project (own port, vault, database).
+Agents reach their project's instance through PER-REPO harness
+configs - engram project:init <slug> (server CLI or tray app)
+creates the instance and writes those configs. This script is the
+manual fallback for the same per-repo files, plus --clean-globals
+to strip Engram from every GLOBAL harness config (the old model,
+which broke isolation: one global entry served every repo).
 
 Usage:
   python scripts/mcp_setup.py [--harness NAME[,NAME...]] [--url URL] [--dry-run]
+  python scripts/mcp_setup.py --clean-globals [--dry-run]
 
-Harnesses: opencode, claude-code, cursor, vscode, claude-desktop,
-           windsurf, devin, zed, kilo, kilo-vscode, hermes, codex,
-           commandcode, all (default)
+Harnesses: opencode, claude-code, cursor, vscode, kilo, commandcode
+(project scope; this is what "all" now means), plus global-scope
+claude-desktop, windsurf, devin, zed, kilo-vscode, hermes, codex
+(only when named explicitly - they share one instance across repos).
 """
 
 import argparse
@@ -119,6 +122,112 @@ def user_configs(url):
     }
 
 
+
+def global_json_targets():
+    targets = [(path, top_key) for path, top_key, _entry in user_configs(DEFAULT_URL).values()]
+    xdg = os.environ.get("XDG_CONFIG_HOME")
+    config_home = Path(xdg) if xdg else Path.home() / ".config"
+    targets += [
+        (config_home / "opencode" / "opencode.json", "mcp"),
+        (config_home / "kilo" / "kilo.json", "mcp"),
+        (Path.home() / ".claude.json", "mcpServers"),
+        (Path.home() / ".cursor" / "mcp.json", "mcpServers"),
+        (Path.home() / ".commandcode" / "mcp.json", "mcpServers"),
+    ]
+    return targets
+
+
+def remove_entry(path, top_key, dry_run):
+    if not path.exists():
+        print(f"clean: {path} (absent, skipped)")
+        return
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        print(f"clean: {path} (not plain JSON; remove the engram entry by hand)")
+        return
+    bucket = data.get(top_key) if isinstance(data, dict) else None
+    if not isinstance(bucket, dict) or SERVER_NAME not in bucket:
+        print(f"clean: {path} (no engram entry)")
+        return
+    if dry_run:
+        print(f"[dry-run] would remove engram from {path}")
+        return
+    del bucket[SERVER_NAME]
+    path.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    print(f"cleaned {path}")
+
+
+def remove_hermes_entry(path, dry_run):
+    if not path.exists():
+        print(f"clean: {path} (absent, skipped)")
+        return
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.startswith("mcp_servers:")), None)
+    if start is None:
+        print(f"clean: {path} (no mcp_servers section)")
+        return
+    kept = []
+    skipping = False
+    removed = False
+    for line in lines[start + 1:]:
+        indent = len(line) - len(line.lstrip())
+        if line.strip() == "engram:" and indent == 2:
+            skipping = True
+            removed = True
+            continue
+        if skipping and line.strip() and indent <= 2:
+            skipping = False
+        if not skipping:
+            kept.append(line)
+    if not removed:
+        print(f"clean: {path} (no engram entry)")
+        return
+    if dry_run:
+        print(f"[dry-run] would remove engram from {path}")
+        return
+    new_lines = lines[: start + 1] + kept
+    path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    print(f"cleaned {path}")
+
+
+def remove_codex_entry(path, dry_run):
+    if not path.exists():
+        print(f"clean: {path} (absent, skipped)")
+        return
+    header = "[mcp_servers.engram]"
+    lines = path.read_text(encoding="utf-8").splitlines()
+    start = next((i for i, line in enumerate(lines) if line.strip() == header), None)
+    if start is None:
+        print(f"clean: {path} (no engram section)")
+        return
+    end = next((i for i in range(start + 1, len(lines)) if lines[i].strip().startswith("[")), len(lines))
+    if dry_run:
+        print(f"[dry-run] would remove engram from {path}")
+        return
+    new_lines = lines[:start] + lines[end:]
+    path.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+    print(f"cleaned {path}")
+
+
+def clean_globals(dry_run):
+    print("Removing Engram from global harness configs (per-project instances use per-repo configs instead)...")
+    for path, top_key in global_json_targets():
+        remove_entry(path, top_key, dry_run)
+    hermes_home = os.environ.get("HERMES_HOME")
+    hermes_path = (Path(hermes_home) / "config.yaml") if hermes_home else (Path.home() / ".hermes" / "config.yaml")
+    remove_hermes_entry(hermes_path, dry_run)
+    codex_home = os.environ.get("CODEX_HOME")
+    codex_path = (Path(codex_home) / "config.toml") if codex_home else (Path.home() / ".codex" / "config.toml")
+    remove_codex_entry(codex_path, dry_run)
+    zed_settings = app_support_dir("Zed") / "settings.json"
+    if zed_settings.exists():
+        print(f"clean: {zed_settings} is JSONC - remove the engram entry under context_servers by hand")
+    print("Done. Restart affected harnesses; register each repo with: engram project:init <slug>")
+    return 0
+
+
+
 def zed_snippet(url):
     settings = app_support_dir("Zed") / "settings.json"
     snippet = json.dumps({"context_servers": {SERVER_NAME: {"url": url}}}, indent=2)
@@ -199,12 +308,19 @@ def main():
     parser.add_argument("--harness", default="all", help="comma-separated: opencode, claude-code, cursor, vscode, claude-desktop, windsurf, devin, zed, all")
     parser.add_argument("--url", default=DEFAULT_URL, help="Engram MCP endpoint URL")
     parser.add_argument("--dry-run", action="store_true", help="print planned writes without changing files")
+    parser.add_argument("--clean-globals", action="store_true", help="remove engram from every global harness config, then exit")
     args = parser.parse_args()
+    if args.clean_globals:
+        return clean_globals(args.dry_run)
 
     known = ["opencode", "claude-code", "cursor", "vscode", "claude-desktop", "windsurf", "devin", "zed", "kilo", "kilo-vscode", "hermes", "codex", "commandcode"]
     requested = [name.strip() for name in args.harness.split(",") if name.strip()]
     if requested == ["all"]:
-        requested = known
+        # "all" is project scope only: global installs broke isolation
+        # (one entry served every repo). Name a global harness
+        # explicitly to install it anyway.
+        requested = ["opencode", "claude-code", "cursor", "vscode", "kilo", "commandcode"]
+        print("note: --harness all now means per-repo (project) configs only; use --clean-globals to strip old global entries")
     unknown = [name for name in requested if name not in known]
     if unknown:
         parser.error(f"unknown harness(es): {', '.join(unknown)} (known: {', '.join(known)}, all)")
@@ -218,17 +334,21 @@ def main():
             path, top_key, entry = projects[name]
             merge_entry(path, top_key, entry, args.dry_run)
         elif name in users:
+            print(f"warning: installing engram into GLOBAL config for {name} - it will serve every repo, breaking per-project isolation")
             path, top_key, entry = users[name]
             merge_entry(path, top_key, entry, args.dry_run)
         elif name == "hermes":
             hermes_home = os.environ.get("HERMES_HOME")
             hermes_path = (Path(hermes_home) / "config.yaml") if hermes_home else (Path.home() / ".hermes" / "config.yaml")
+            print("warning: installing engram into GLOBAL Hermes config - it will serve every repo, breaking per-project isolation")
             ensure_hermes(hermes_path, args.url, args.dry_run)
         elif name == "codex":
             codex_home = os.environ.get("CODEX_HOME")
             codex_path = (Path(codex_home) / "config.toml") if codex_home else (Path.home() / ".codex" / "config.toml")
+            print("warning: installing engram into GLOBAL Codex config - it will serve every repo, breaking per-project isolation")
             ensure_codex(codex_path, args.url, args.dry_run)
         elif name == "zed":
+            print("warning: Zed settings are global - the snippet below serves every repo from one instance")
             zed_snippet(args.url)
 
     print("\nNext: restart the harness (or reload its MCP servers), then ask it to list tools / call context.")

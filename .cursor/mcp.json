@@ -1,7 +1,7 @@
 {
   "mcpServers": {
     "engram": {
-      "url": "http://localhost:8000/api/mcp",
+      "url": "http://127.0.0.1:18200/api/mcp",
       "transportType": "http"
     }
   }

@@ -72,6 +72,12 @@ async fn call_tool(params: Value) -> laravel::Result<Value> {
         "taste_record" => taste_record(args).await,
         "taste_list" => taste_list(args).await,
         "taste_propose" => taste_propose(args).await,
+        "taste_approve" => taste_approve(args).await,
+        "taste_reject" => taste_reject(args).await,
+        "taste_delete" => taste_delete(args).await,
+        "inbox_review" => inbox_review(args).await,
+        "note_delete" => note_delete(args).await,
+        "observation_delete" => observation_delete(args).await,
         "note_create" => note_create(args).await,
         "note_search" => note_search(args).await,
         "vault_index" => vault_index(args).await,
@@ -83,7 +89,10 @@ async fn app_info() -> laravel::Result<Value> {
     let home = std::env::current_dir().unwrap_or_default();
     let vault_path = crate::http::handlers::mcp_setup::resolve_vault_path(&home);
     let info = crate::http::handlers::mcp_setup::app_files_info(&home, &vault_path);
-    Ok(tool_result(serde_json::to_string_pretty(&info).unwrap_or_default(), false))
+    Ok(tool_result(
+        serde_json::to_string_pretty(&info).unwrap_or_default(),
+        false,
+    ))
 }
 
 async fn memory_write(args: Value) -> laravel::Result<Value> {
@@ -221,16 +230,41 @@ async fn memory_read(args: Value) -> laravel::Result<Value> {
 
 async fn memory_forget(args: Value) -> laravel::Result<Value> {
     let names = string_list(&args, "names");
-    let mut removed = Vec::new();
+    if names.is_empty() {
+        return Ok(tool_result(
+            "memory_forget requires at least one entity name in names",
+            true,
+        ));
+    }
+    let mut removed: Vec<String> = Vec::new();
+    let mut missing: Vec<String> = Vec::new();
 
-    for name in names {
-        if let Some(entity) = Entity::query().filter(Entity::name.eq(name.as_str())).first().await? {
-            entity.delete().await?;
-            removed.push(name);
+    for name in &names {
+        let Some(entity) = Entity::query().filter(Entity::name.eq(name.as_str())).first().await? else {
+            missing.push(name.clone());
+            continue;
+        };
+        let observations = Observation::query()
+            .filter(Observation::entity_id.eq(entity.id))
+            .get()
+            .await?;
+        for observation in &observations {
+            crate::http::handlers::review::delete_embeddings("observation", observation.id).await?;
         }
+        crate::http::handlers::review::delete_embeddings("entity", entity.id).await?;
+        let count = observations.len();
+        entity.delete().await?;
+        removed.push(format!("{name} ({count} observations)"));
     }
 
-    Ok(tool_result(format!("Forgot {}", removed.join(", ")), false))
+    let mut parts: Vec<String> = Vec::new();
+    if !removed.is_empty() {
+        parts.push(format!("Forgot {}", removed.join(", ")));
+    }
+    if !missing.is_empty() {
+        parts.push(format!("Not found: {}", missing.join(", ")));
+    }
+    Ok(tool_result(parts.join("; "), removed.is_empty()))
 }
 
 async fn episode_save(args: Value) -> laravel::Result<Value> {
@@ -248,6 +282,116 @@ async fn episode_save(args: Value) -> laravel::Result<Value> {
     Ok(tool_result(format!("Saved episode {}", episode.id), false))
 }
 
+fn id_arg(args: &Value) -> Option<i64> {
+    args.get("id")
+        .and_then(Value::as_i64)
+        .or_else(|| args.get("id").and_then(Value::as_u64).map(|v| v as i64))
+}
+
+fn excerpt(text: &str, max_chars: usize) -> String {
+    if text.chars().count() <= max_chars {
+        text.to_string()
+    } else {
+        format!("{}…", text.chars().take(max_chars).collect::<String>())
+    }
+}
+
+async fn taste_approve(args: Value) -> laravel::Result<Value> {
+    let Some(id) = id_arg(&args) else {
+        return Ok(tool_result("id is required", true));
+    };
+    match crate::taste::approve(id).await? {
+        Some((from, rule)) => Ok(tool_result(
+            format!("Approved taste preference {id} (was {from}): {rule}"),
+            false,
+        )),
+        None => Ok(tool_result(format!("Preference {id} not found"), true)),
+    }
+}
+
+async fn taste_reject(args: Value) -> laravel::Result<Value> {
+    let Some(id) = id_arg(&args) else {
+        return Ok(tool_result("id is required", true));
+    };
+    match crate::taste::reject(id).await? {
+        Some((from, rule)) => Ok(tool_result(
+            format!("Rejected taste preference {id} (was {from}): {rule}"),
+            false,
+        )),
+        None => Ok(tool_result(format!("Preference {id} not found"), true)),
+    }
+}
+
+async fn taste_delete(args: Value) -> laravel::Result<Value> {
+    let Some(id) = id_arg(&args) else {
+        return Ok(tool_result("id is required", true));
+    };
+    match crate::taste::delete(id).await? {
+        Some(rule) => Ok(tool_result(format!("Deleted taste preference {id}: {rule}"), false)),
+        None => Ok(tool_result(format!("Preference {id} not found"), true)),
+    }
+}
+
+async fn inbox_review(args: Value) -> laravel::Result<Value> {
+    let Some(id) = id_arg(&args) else {
+        return Ok(tool_result("id is required", true));
+    };
+    let action = string_arg(&args, "action");
+    match action.as_str() {
+        "approve" => match crate::http::handlers::review::approve_note(id).await? {
+            Some(note) => Ok(tool_result(format!("Approved note {id} ({})", note.title), false)),
+            None => Ok(tool_result(format!("Note {id} not found"), true)),
+        },
+        "reject" => match crate::http::handlers::review::trash_note(id).await? {
+            crate::http::handlers::review::TrashOutcome::Trashed(note) => Ok(tool_result(
+                format!("Rejected note {id} ({}); moved to Trash", note.title),
+                false,
+            )),
+            crate::http::handlers::review::TrashOutcome::AlreadyTrashed(note) => Ok(tool_result(
+                format!("Note {id} ({}) is already in Trash", note.title),
+                false,
+            )),
+            crate::http::handlers::review::TrashOutcome::NotFound => {
+                Ok(tool_result(format!("Note {id} not found"), true))
+            }
+        },
+        _ => Ok(tool_result("action must be approve or reject", true)),
+    }
+}
+
+async fn note_delete(args: Value) -> laravel::Result<Value> {
+    let Some(id) = id_arg(&args) else {
+        return Ok(tool_result("id is required", true));
+    };
+    match crate::http::handlers::review::trash_note(id).await? {
+        crate::http::handlers::review::TrashOutcome::Trashed(note) => {
+            Ok(tool_result(format!("Moved note {id} ({}) to Trash", note.title), false))
+        }
+        crate::http::handlers::review::TrashOutcome::AlreadyTrashed(note) => Ok(tool_result(
+            format!("Note {id} ({}) is already in Trash", note.title),
+            false,
+        )),
+        crate::http::handlers::review::TrashOutcome::NotFound => Ok(tool_result(format!("Note {id} not found"), true)),
+    }
+}
+
+async fn observation_delete(args: Value) -> laravel::Result<Value> {
+    let Some(id) = id_arg(&args) else {
+        return Ok(tool_result("id is required", true));
+    };
+    match crate::http::handlers::review::delete_observation(id).await? {
+        Some(deleted) => Ok(tool_result(
+            format!(
+                "Deleted memory observation {id} from {}: {}",
+                deleted.entity_name,
+                excerpt(&deleted.content, 120)
+            ),
+            false,
+        )),
+        None => Ok(tool_result(format!("Observation {id} not found"), true)),
+    }
+}
+
 async fn taste_record(args: Value) -> laravel::Result<Value> {
     let kind = string_arg(&args, "kind");
     let payload = args.get("payload").map(Value::to_string).unwrap_or_default();
@@ -259,8 +403,18 @@ async fn taste_record(args: Value) -> laravel::Result<Value> {
 
 async fn taste_list(args: Value) -> laravel::Result<Value> {
     let scope = args.get("scope").and_then(Value::as_str).map(String::from);
+    let status_filter = args.get("status").and_then(Value::as_str).unwrap_or("");
 
     let mut query = Preference::query().filter(Preference::superseded_by.is_null());
+    match status_filter {
+        "pending" | "approved" | "rejected" => {
+            query = query.filter(Preference::status.eq(status_filter));
+        }
+        "all" => {}
+        _ => {
+            query = query.filter(Preference::status.eq("approved") | Preference::status.eq("pending"));
+        }
+    }
     if let Some(scope) = scope {
         query = query.filter(Preference::scope.eq(scope));
     }
@@ -344,9 +498,14 @@ async fn taste_propose(args: Value) -> laravel::Result<Value> {
             format!("Reinforced preference {id} (confidence {confidence:.2})"),
             false,
         )),
-        crate::taste::Outcome::Created { id } => Ok(tool_result(format!("Created preference {id}"), false)),
+        crate::taste::Outcome::Created { id } => Ok(tool_result(
+            format!("Created preference {id} (pending approval)"),
+            false,
+        )),
         crate::taste::Outcome::Conflict { existing, created } => Ok(tool_result(
-            format!("Conflict: preference {created} conflicts with {existing}; both kept for review"),
+            format!(
+                "Conflict: preference {created} conflicts with {existing}; new rule pending approval, both kept for review"
+            ),
             false,
         )),
     }
@@ -548,6 +707,63 @@ pub fn tool_definitions() -> Value {
             "inputSchema": {
                 "type": "object",
                 "properties": {}
+            }
+        },
+        {
+            "name": "taste_approve",
+            "description": "Approve a pending taste rule (or reinstate a rejected one) so it is included in context(). Only when the user instructs it.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "integer" } },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "taste_reject",
+            "description": "Reject a taste rule: excluded from context() but retained and reinstatable. Distinct from taste_delete (permanent).",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "integer" } },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "taste_delete",
+            "description": "Permanently delete a taste rule by id. Irreversible; prefer taste_reject when unsure.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "integer" } },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "inbox_review",
+            "description": "Approve or reject an agent-written NOTE in the Note Inbox by id (reject moves it to Trash). For taste rules use taste_approve/taste_reject instead.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "id": { "type": "integer" },
+                    "action": { "type": "string", "enum": ["approve", "reject"] }
+                },
+                "required": ["id", "action"]
+            }
+        },
+        {
+            "name": "note_delete",
+            "description": "Move a note to Trash by id (soft delete, restorable from Trash). Does not permanently erase the file.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "integer" } },
+                "required": ["id"]
+            }
+        },
+        {
+            "name": "observation_delete",
+            "description": "Delete a single memory observation by id (and its embeddings); removes the entity too if it was the last observation.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "id": { "type": "integer" } },
+                "required": ["id"]
             }
         }
     ])

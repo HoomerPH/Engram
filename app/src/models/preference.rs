@@ -11,6 +11,8 @@ pub struct Preference {
     pub category: String,
     #[default]
     pub confidence: f64,
+    pub status: String,
+    pub reviewed_at: Option<Timestamp>,
     pub evidence: Option<String>,
     #[default]
     pub pinned: bool,

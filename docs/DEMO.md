@@ -15,8 +15,9 @@ is the full hands-on version, including Ctrl+K, export and themes.
     cargo run -- demo:seed
     laravel dev        # or: cargo run + npm run dev:vite
 
-Open http://localhost:8000. OpenCode is wired through the project opencode.json
-(MCP at http://localhost:8000/api/mcp).
+Open the instance URL printed by `project:init` (fresh-clone legacy dev:
+http://127.0.0.1:8000). OpenCode is wired through the project opencode.json
+(MCP at that instance's /api/mcp).
 
 ## The flow
 
@@ -30,10 +31,14 @@ Open http://localhost:8000. OpenCode is wired through the project opencode.json
    of truth, and save it on this note." It calls memory_write with source_note,
    and the memory appears in the note's Agent memory panel.
 5. **The agent learns taste.** Correct a style choice; the agent calls
-   taste_record and taste_propose. The Taste page shows the rule with a
-   confidence bar; a near-duplicate is reinforced, a contradiction is flagged.
-6. **You review.** Memory Inbox lists unreviewed agent notes: Approve or Reject.
-   Rejected notes go to Trash, where they can be restored or deleted forever.
+   taste_record and taste_propose. The rule lands in the Taste page's
+   Pending approval section with a confidence bar (it does not reach
+   agents yet); a near-duplicate is reinforced, a contradiction is
+   flagged as a competing pending rule.
+6. **You review.** The Note Inbox lists unreviewed agent notes: Approve or
+   Reject (rejected notes go to Trash, where they can be restored or deleted
+   forever). Approve pending taste rules the same way on the Taste page —
+   only approved rules are injected into agent sessions via context.
 7. **Export.** Export JSON downloads the whole graph with provenance; Export to
    vault writes markdown notes into vault/Exports/.
 8. **Make it yours.** Cycle the theme in the top bar: auto (system), light, dim

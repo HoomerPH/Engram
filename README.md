@@ -32,8 +32,17 @@ Without one, search uses keywords plus the graph.
     cd app
     cp .env.example .env
     cargo run -- key:generate
-    cargo run -- migrate
-    laravel dev            # server + queue + Vite
+    cargo run -- project:init engram --repo=..
+    laravel dev            # legacy single-instance dev server (app/.env)
+
+Engram runs one instance per project: `project:init <slug>` allocates a
+permanent port, creates `~/.engram/projects/<slug>/` (vault + SQLite DB),
+migrates it, and writes that repo's harness MCP configs. The desktop tray
+app supervises every registered project (spawn at login, restart on crash);
+headless, use `cargo run -- project:serve <slug>`. Point app/.env at the
+instance (APP_URL/SERVER_PORT/VAULT_PATH/DATABASE_URL) to develop against
+it, or keep the legacy single-instance `.env` flow above. Memories, notes
+and taste never cross projects - there is no global instance.
 
 ## Demo
 

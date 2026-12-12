@@ -63,7 +63,9 @@ Bad:
 
 ## Forgetting
 
-When a fact stops being true, delete the stale observation instead of adding a contradicting one. Use `memory_forget` only when the whole entity is obsolete.
+When a fact stops being true, delete the stale observation with `observation_delete` instead of adding a contradicting one (deleting an entity's last observation removes the entity). Use `memory_forget` only when the whole entity is obsolete; it reports not-found names instead of skipping them silently.
+
+For notes: `note_delete` moves a note to Trash (soft, restorable — never a permanent erase). `inbox_review {id, action}` approves or rejects agent-written notes in the Note Inbox (reject trashes the note). Reviewing taste rules is separate: `taste_approve`/`taste_reject`/`taste_delete`.
 
 ## Linking a memory to a note
 
@@ -73,3 +75,7 @@ to `memory_write`. The note page then shows the memory beside the note.
 ## Episodes
 
 At the end of a meaningful session, call `episode_save` with a summary that names the decisions made and their outcomes. Episodes are history; entities are current state.
+
+## One instance per project
+
+You are connected to exactly one Engram instance: your repo's (its per-repo MCP config points at its own port, vault and database). Memories, notes, taste and episodes never cross projects - there is no global instance to fall back to, and that is deliberate. If the engram tools are missing in a repo, it is not registered yet: tell the user to run `engram project:init <slug>` in that repo (or use the tray app's Register Project). Never run project:init/rm yourself.

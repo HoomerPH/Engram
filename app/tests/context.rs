@@ -14,6 +14,8 @@ async fn make_preference(
         scope: scope.to_string(),
         category: "test".to_string(),
         confidence,
+        status: "approved".to_string(),
+        reviewed_at: None,
         evidence: None,
         pinned,
         superseded_by,
@@ -90,6 +92,37 @@ async fn pack_excludes_superseded_rules(app: Application) {
 }
 
 #[laravel::test]
+async fn pack_excludes_pending_and_rejected_rules(app: Application) {
+    let _ = app;
+    make_preference("Approved rule about birch panels.", "global", 0.7, false, None).await;
+    for (rule, status) in [
+        ("Pending rule about poplar doors.", "pending"),
+        ("Rejected rule about asbestos tiles.", "rejected"),
+    ] {
+        laravel::model::create!(Preference {
+            rule: rule.to_string(),
+            scope: "global".to_string(),
+            category: "test".to_string(),
+            confidence: 0.99,
+            status: status.to_string(),
+            reviewed_at: None,
+            evidence: None,
+            pinned: false,
+            superseded_by: None,
+            last_reinforced: None
+        })
+        .await
+        .unwrap();
+    }
+
+    let packed = context::pack("anything", "global", 1000).await.unwrap();
+
+    assert!(packed.contains("birch panels"), "approved rule missing:\n{packed}");
+    assert!(!packed.contains("poplar doors"), "pending rule leaked:\n{packed}");
+    assert!(!packed.contains("asbestos tiles"), "rejected rule leaked:\n{packed}");
+}
+
+#[laravel::test]
 async fn search_finds_entities_by_observation_text(app: Application) {
     let _ = app;
     let entity = laravel::model::create!(Entity {
@@ -121,6 +154,8 @@ async fn pack_includes_taste_and_stays_within_budget(app: Application) {
             scope: "global".to_string(),
             category: "tooling".to_string(),
             confidence: 0.8,
+            status: "approved".to_string(),
+            reviewed_at: None,
             evidence: None,
             pinned: false,
             superseded_by: None,

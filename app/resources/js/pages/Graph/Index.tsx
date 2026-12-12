@@ -20,7 +20,7 @@ export default function Index({ nodes, edges }: { nodes: GraphNode[]; edges: Gra
                     <div className="mt-10 rounded-[10px] border border-dashed border-line p-10 text-center">
                         <p className="font-serif text-[20px] text-navy">Your vault is quiet.</p>
                         <p className="mt-1 text-[13px] text-ink/50">
-                            Write a note and link it with [[wikilinks]] — it will appear here.
+                            Write a note and link it with [[wikilinks]] - it will appear here.
                         </p>
                         <Link
                             href="/notes"

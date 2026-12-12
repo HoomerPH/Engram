@@ -1,4 +1,4 @@
-import { Head, Link } from '@inertiajs/react';
+import { Head, Link, router } from '@inertiajs/react';
 
 import NoteEditor from '../../components/note-editor';
 import AppShell from '../../layouts/app-shell';
@@ -84,9 +84,23 @@ export default function Show({ note, content, backlinks, outgoing, tags, memorie
                 ) : (
                     <ul className="space-y-2">
                         {memories.map((memory) => (
-                            <li key={memory.id} className="text-[13px] leading-snug text-ink/80">
-                                <span className="mr-1 text-blue">·</span>
-                                {memory.content}
+                            <li
+                                key={memory.id}
+                                className="flex items-start justify-between gap-2 text-[13px] leading-snug text-ink/80"
+                            >
+                                <span>
+                                    <span className="mr-1 text-blue">·</span>
+                                    {memory.content}
+                                </span>
+                                <button
+                                    type="button"
+                                    onClick={() => void deleteMemory(memory)}
+                                    aria-label="Delete this memory"
+                                    data-testid="memory-delete"
+                                    className="shrink-0 rounded-[4px] px-1.5 py-0.5 text-[12px] text-ink/50 transition-colors hover:text-navy"
+                                >
+                                    ×
+                                </button>
                             </li>
                         ))}
                     </ul>
@@ -95,6 +109,24 @@ export default function Show({ note, content, backlinks, outgoing, tags, memorie
         </>
     ) : undefined;
 
+    const trashNote = async () => {
+        if (!note) return;
+        await fetch('/api/notes/' + note.id + '/trash', {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+        });
+        router.visit('/notes');
+    };
+
+    const deleteMemory = async (memory: Observation) => {
+        if (!window.confirm('Delete this memory permanently?')) return;
+        await fetch('/api/observations/' + memory.id + '/delete', {
+            method: 'POST',
+            headers: { Accept: 'application/json' },
+        });
+        router.reload();
+    };
+
     return (
         <AppShell context={context}>
             <Head title={note ? note.title : 'Engram'} />
@@ -102,6 +134,16 @@ export default function Show({ note, content, backlinks, outgoing, tags, memorie
                 <article className="mx-auto max-w-[760px] px-8 py-10">
                     <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-blue">{note.path}</div>
                     <h1 className="mt-2 font-serif text-[34px] leading-tight font-medium text-navy">{note.title}</h1>
+                    <div className="mt-3">
+                        <button
+                            type="button"
+                            onClick={() => void trashNote()}
+                            data-testid="note-delete"
+                            className="rounded-[6px] border border-line px-2.5 py-1 text-[12px] text-ink/70 transition-colors hover:border-navy hover:text-navy"
+                        >
+                            Delete note (move to Trash)
+                        </button>
+                    </div>
                     <div className="mt-8">
                         <NoteEditor noteId={note.id} initialContent={content} />
                     </div>

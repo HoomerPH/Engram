@@ -53,7 +53,7 @@ async fn demo_seed(console: &mut Console) {
     }
 
     if Preference::query().count().await.unwrap_or(0) == 0 {
-        taste::propose(
+        taste::propose_approved(
             "Prefer named exports over default exports.",
             "global",
             "naming",

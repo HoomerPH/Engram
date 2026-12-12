@@ -1,7 +1,7 @@
 use laravel::inertia::{self, Props, props};
 use laravel::prelude::*;
 
-use crate::models::Note;
+use crate::models::{Note, Preference};
 
 pub struct HandleInertiaRequests;
 
@@ -19,6 +19,12 @@ impl inertia::Middleware for HandleInertiaRequests {
             .await
             .unwrap_or(0);
 
+        let taste_pending_count = Preference::query()
+            .filter(Preference::status.eq("pending") & Preference::superseded_by.is_null())
+            .count()
+            .await
+            .unwrap_or(0);
+
         let unreviewed_count = Note::query()
             .filter(Note::deleted_at.is_null())
             .filter(Note::source.eq("agent") & Note::reviewed_at.is_null())
@@ -32,6 +38,7 @@ impl inertia::Middleware for HandleInertiaRequests {
             notes_count => notes_count,
             inbox_count => inbox_count,
             unreviewed_count => unreviewed_count,
+            taste_pending_count => taste_pending_count,
         })
     }
 

@@ -43,12 +43,21 @@ Before proposing:
 
 A good preference is:
 - Imperative and testable: "Prefer named exports over default exports."
-- Scoped: global for writing style, project for stack conventions.
+- Scoped: `global` means this whole project (there is no cross-project taste anymore - one instance per project), `project:<name>` / `language:<lang>` narrow it inside the instance.
 - Backed by at least two independent signals, or one explicit correction.
 - Free of secrets and of context that only made sense in one file.
 
 Bad proposals: "Write better code." / "User likes Rust." / anything inferred from a single ambiguous edit.
 
+## Approval lifecycle
+
+New proposals start **pending** and are not injected by `context()` until the person approves them. Reinforcing a pending rule keeps it pending; reinforcing an approved rule keeps it approved.
+
+- Never approve your own proposal unprompted. Use `taste_approve` only when the user instructs it in the current conversation.
+- `taste_reject` is the reversible "never mind" (excluded from context, reinstatable via `taste_approve`).
+- `taste_delete` permanently removes a rule. Use only on an explicit delete instruction; prefer reject when unsure.
+- `taste_list` defaults to approved + pending with a `status` field; pass `status` to filter (pending/approved/rejected/all).
+
 ## Review
 
-The person owns the profile. In review, show the rule, its scope, confidence and evidence. Pin what is always true, delete what was mislearned, merge overlapping rules.
+The person owns the profile. Pending rules wait on the Taste page's Pending approval section (or, at the user's instruction, via `taste_approve`/`taste_reject`). In review, show the rule, its scope, confidence and evidence. Pin what is always true, delete what was mislearned, merge overlapping rules.

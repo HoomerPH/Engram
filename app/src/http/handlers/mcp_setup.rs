@@ -1,5 +1,4 @@
 use laravel::inertia::{self, Page, props};
-use laravel::prelude::*;
 use serde_json::{Value, json};
 
 fn entry(id: &str, name: &str, transport: &str, config_path: &str, steps: &[&str], snippet: String) -> Value {
@@ -47,102 +46,12 @@ pub fn current_endpoint() -> (String, u16) {
     (host, port)
 }
 
-pub fn build_app_url(host: &str, port: u16) -> String {
-    format!("http://{host}:{port}")
-}
-
-/// Rewrite APP_URL / SERVER_HOST / SERVER_PORT in .env content,
-/// appending whichever are missing, preserving everything else.
-pub fn rewrite_env_lines(content: &str, host: &str, port: u16) -> String {
-    let app_url = build_app_url(host, port);
-    let (mut seen_url, mut seen_host, mut seen_port) = (false, false, false);
-    let mut lines: Vec<String> = Vec::new();
-    for line in content.lines() {
-        if line.starts_with("APP_URL=") {
-            lines.push(format!("APP_URL={app_url}"));
-            seen_url = true;
-        } else if line.starts_with("SERVER_HOST=") {
-            lines.push(format!("SERVER_HOST={host}"));
-            seen_host = true;
-        } else if line.starts_with("SERVER_PORT=") {
-            lines.push(format!("SERVER_PORT={port}"));
-            seen_port = true;
-        } else {
-            lines.push(line.to_string());
-        }
-    }
-    if !seen_host {
-        lines.push(format!("SERVER_HOST={host}"));
-    }
-    if !seen_port {
-        lines.push(format!("SERVER_PORT={port}"));
-    }
-    if !seen_url {
-        lines.push(format!("APP_URL={app_url}"));
-    }
-    lines.join("\n") + "\n"
-}
-
-/// Change the server endpoint in .env (SERVER_HOST / SERVER_PORT /
-/// APP_URL). The bind test rejects ports already in use. Takes
-/// effect on restart — a running process cannot rebind mid-request.
-pub async fn update_endpoint(request: Request) -> laravel::Result<Json<Value>> {
-    let fail = |error: &str| Json(json!({ "ok": false, "error": error }));
-    let body: Value = match request.json() {
-        Ok(value) => value,
-        Err(_) => return Ok(fail("request body must be JSON with port and optional host")),
-    };
-    let Some(port_u64) = body.get("port").and_then(Value::as_u64) else {
-        return Ok(fail("port is required (integer between 1024 and 65535)"));
-    };
-    if !(1024..=65535).contains(&port_u64) {
-        return Ok(fail("port must be between 1024 and 65535"));
-    }
-    let port = port_u64 as u16;
-    let (current_host, current_port) = current_endpoint();
-    let host = body
-        .get("host")
-        .and_then(Value::as_str)
-        .map(|s| s.to_string())
-        .unwrap_or(current_host);
-    if host != "127.0.0.1" && host != "localhost" {
-        return Ok(fail("host must be 127.0.0.1 or localhost (Engram stays local-only)"));
-    }
-    if port != current_port {
-        match std::net::TcpListener::bind((host.as_str(), port)) {
-            Ok(listener) => drop(listener),
-            Err(error) => {
-                return Ok(fail(&format!("port {port} is not available on {host}: {error}")));
-            }
-        }
-    }
-    let content = match std::fs::read_to_string(".env") {
-        Ok(content) => content,
-        Err(error) => return Ok(fail(&format!("could not read .env: {error}"))),
-    };
-    let updated = rewrite_env_lines(&content, &host, port);
-    if let Err(error) = std::fs::write(".env", updated) {
-        return Ok(fail(&format!("could not write .env: {error}")));
-    }
-    let app_url = build_app_url(&host, port);
-    Ok(Json(json!({
-        "ok": true,
-        "app_url": app_url,
-        "mcp_url": format!("{app_url}/api/mcp"),
-        "restart_required": true,
-    })))
-}
-
 /// Resolve the configured vault path (VAULT_PATH env, relative to
 /// the server home when not absolute).
 pub fn resolve_vault_path(home: &std::path::Path) -> std::path::PathBuf {
     let raw = std::env::var("VAULT_PATH").unwrap_or_else(|_| "vault".to_string());
     let path = std::path::PathBuf::from(&raw);
-    if path.is_absolute() {
-        path
-    } else {
-        home.join(path)
-    }
+    if path.is_absolute() { path } else { home.join(path) }
 }
 
 fn path_string(path: &std::path::Path) -> String {
@@ -175,7 +84,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "opencode",
             "OpenCode",
             "HTTP",
-            "opencode.json (project root) or ~/.config/opencode/opencode.json (global)",
+            "opencode.json (project root only - never the global config)",
             &[
                 "Paste the snippet (already present in this repo's opencode.json).",
                 "Restart OpenCode from a terminal opened in this repo.",
@@ -189,9 +98,9 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "claude-code",
             "Claude Code",
             "HTTP",
-            ".mcp.json (project) or user config via claude mcp add",
+            ".mcp.json (project root)",
             &[
-                "Paste the snippet into .mcp.json, or run: claude mcp add --transport http -s user engram <url>",
+                "Paste the snippet into the repo .mcp.json (engram project:init writes it for you). Avoid user-scoped installs (claude mcp add -s user): they break per-project isolation.",
                 "Approve the project server when Claude Code prompts.",
                 "Run /mcp inside Claude Code to verify.",
             ],
@@ -201,7 +110,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "cursor",
             "Cursor",
             "HTTP",
-            ".cursor/mcp.json (project) or ~/.cursor/mcp.json (global)",
+            ".cursor/mcp.json (project root)",
             &[
                 "Paste the snippet, then refresh MCP servers in Cursor settings.",
                 "Confirm engram shows as connected with 13 tools.",
@@ -227,7 +136,8 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "HTTP",
             "~/.codex/config.toml (shared by CLI, IDE extension, desktop app)",
             &[
-                "Append the snippet to config.toml, or run: codex mcp add engram --url <url>",
+                "Append the snippet to the project .codex/config.toml (trusted projects only), or run: codex mcp add engram --url <url>.",
+                "Caution: the shared ~/.codex/config.toml is global scope - every repo using Codex would talk to this one instance, breaking per-project isolation.",
                 "Type /mcp inside Codex to verify it connected.",
                 "Project .codex/config.toml only loads for trusted projects.",
             ],
@@ -240,7 +150,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             ".mcp.json (project, shared with Claude Code) or ~/.commandcode/mcp.json (user)",
             &[
                 "The committed root .mcp.json already covers project scope.",
-                "Or run: cmd mcp add --transport http --scope user engram <url>",
+                "Avoid --scope user installs: global scope breaks per-project isolation (one instance for every repo).",
                 "Type /mcp in Command Code to verify.",
             ],
             format!("{{\n  \"mcpServers\": {{\n    \"engram\": {{ \"type\": \"http\", \"url\": \"{url}\" }}\n  }}\n}}"),
@@ -249,7 +159,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "kilo",
             "Kilo CLI",
             "HTTP",
-            "kilo.json (project) or ~/.config/kilo/kilo.json (global)",
+            "kilo.json (project root)",
             &[
                 "Kilo CLI is an OpenCode fork: same remote shape as OpenCode.",
                 "Restart Kilo CLI after editing; tools appear automatically.",
@@ -265,6 +175,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "~/.hermes/config.yaml (or $HERMES_HOME/config.yaml)",
             &[
                 "Merge the snippet under the top-level mcp_servers key.",
+                "Caution: Hermes config is global-only, so Hermes always talks to the instance in this snippet whichever repo launched it - point it at the instance you use most.",
                 "Restart Hermes; tools appear prefixed mcp_engram_.",
             ],
             format!("mcp_servers:\n  engram:\n    url: \"{url}\"\n"),
@@ -276,6 +187,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "~/.codeium/windsurf/mcp_config.json (legacy) or %APPDATA%/devin/mcp_config.json",
             &[
                 "Paste the snippet, then press refresh in the MCP panel.",
+                "Caution: this config is global-only, so it always reaches this one instance regardless of the repo - use it only if sharing one instance is what you want.",
                 "Check which file your build reads via Open MCP config file.",
             ],
             format!("{{\n  \"mcpServers\": {{\n    \"engram\": {{ \"url\": \"{url}\" }}\n  }}\n}}"),
@@ -287,6 +199,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
             "Zed settings.json (Settings, AI, MCP Servers)",
             &[
                 "Add a Remote Server in the MCP settings UI, or paste the snippet into settings (JSONC).",
+                "Caution: Zed settings are global, so this reaches one instance from every project.",
                 "Enable the server in the agent panel.",
             ],
             format!("{{\n  \"context_servers\": {{\n    \"engram\": {{ \"url\": \"{url}\" }}\n  }}\n}}"),
@@ -300,6 +213,7 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
                 "Claude Desktop config only supports stdio servers, so register the bridge (it forwards to Engram over HTTP).",
                 "The setup script writes absolute paths for you: scripts/setup-mcp.ps1 -Harness claude-desktop",
                 "Restart Claude Desktop; a bare url entry would be ignored.",
+                "Caution: Claude Desktop config is global-only - the bridge always forwards to the instance in this snippet, from every project.",
             ],
             format!(
                 "{{\n  \"mcpServers\": {{\n    \"engram\": {{\n      \"command\": \"python\",\n      \"args\": [\"<engram-repo>/mcp-bridge/engram_mcp_bridge.py\"],\n      \"env\": {{ \"ENGRAM_MCP_URL\": \"{url}\" }}\n    }}\n  }}\n}}"
@@ -314,12 +228,36 @@ pub fn harness_configs(url: &str) -> Vec<Value> {
                 "The legacy extension host is stdio-only; register the bridge there.",
                 "Path varies by VS Code flavor (Code, Insiders, OSS); or use Settings, MCP Servers in the UI.",
                 "Restart VS Code after editing.",
+                "Caution: this legacy extension config is global-only and always reaches this one instance.",
             ],
             format!(
                 "{{\n  \"mcpServers\": {{\n    \"engram\": {{\n      \"command\": \"python\",\n      \"args\": [\"<engram-repo>/mcp-bridge/engram_mcp_bridge.py\"],\n      \"env\": {{ \"ENGRAM_MCP_URL\": \"{url}\" }}\n    }}\n  }}\n}}"
             ),
         ),
     ]
+}
+
+/// This instance's place in the per-project registry: slug
+/// (ENGRAM_SLUG, empty for a legacy single instance), the
+/// Engram home, and every registered project with its port.
+pub fn project_info(engram_home: &std::path::Path, slug: &str) -> Value {
+    let registry = crate::projects::load_registry(engram_home);
+    json!({
+        "slug": slug,
+        "engram_home": path_string(engram_home),
+        "registry_path": path_string(&crate::projects::registry_path(engram_home)),
+        "projects": registry
+            .projects
+            .iter()
+            .map(|project| {
+                json!({
+                    "slug": project.slug,
+                    "port": project.port,
+                    "repo_path": project.repo_path,
+                })
+            })
+            .collect::<Vec<_>>(),
+    })
 }
 
 pub async fn mcp_setup() -> Page {
@@ -341,13 +279,14 @@ pub async fn mcp_setup() -> Page {
         .unwrap_or_default();
 
     let harnesses = harness_configs(&mcp_url);
-    let (endpoint_host, endpoint_port) = current_endpoint();
     let home = std::env::current_dir().unwrap_or_default();
     let vault_path = resolve_vault_path(&home);
     let files = app_files_info(&home, &vault_path);
+    let slug = std::env::var("ENGRAM_SLUG").unwrap_or_default();
+    let project = project_info(&crate::projects::engram_home(), &slug);
 
     inertia::render(
         "McpSetup/Index",
-        props! { mcp_url => mcp_url, host => endpoint_host, port => endpoint_port, tools => tools, harnesses => harnesses, files => files },
+        props! { mcp_url => mcp_url, tools => tools, harnesses => harnesses, files => files, project => project },
     )
 }

@@ -89,11 +89,11 @@ and memory export.
 
 ## Taste deferrals (found in the taste-loop test pass)
 
-Verified working live: propose -> reinforce -> conflict-flag -> context() injection, scope isolation (global vs project:*), superseded excluded from context/list/page, pinned listed first in context().
+Approval gate (done): preferences carry status (pending/approved/rejected) + reviewed_at. New proposals start pending and stay out of context() until approved; taste_approve/taste_reject (MCP + Taste page) are permissive and idempotent, taste_delete hard-deletes. Notes and taste review are separate surfaces: inbox_review (MCP) approves/rejects agent notes (Note Inbox), taste actions live on the Taste page with a pending badge. Deletion: note_delete soft-trashes (restorable), observation_delete removes one fact (+embeddings, entity when last), memory_forget hardened (embedding cleanup, explicit not-found report).
 
-Deferred on purpose (not loop-breaking):
-- Writers for pinned and superseded_by: nothing sets them yet; conflicts create a competing rule at 0.30 with no resolution UI.
-- Taste page is read-only: no pin/edit/delete/conflict resolution actions.
+Still deferred:
+- Writers for pinned and superseded_by: nothing sets them yet; conflicts create a competing pending rule at 0.30 with no resolution UI (approving both is possible; ordering is pinned/confidence).
+- Taste page has no pin/edit actions (approve/reject/delete only).
 - taste_record stores a TasteEvent only; distillation into a Preference still depends on the agent calling taste_propose.
 
 ## Graph view (done)

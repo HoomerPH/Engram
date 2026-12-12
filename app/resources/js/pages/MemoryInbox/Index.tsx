@@ -37,10 +37,10 @@ async function exportVault() {
 export default function Index({ notes }: { notes: Note[] }) {
     return (
         <AppShell>
-            <Head title="Memory Inbox" />
+            <Head title="Note Inbox" />
             <div className="mx-auto max-w-[760px] px-8 py-10">
                 <div className="flex items-start justify-between gap-4">
-                    <h1 className="font-serif text-[26px] font-medium text-navy">Memory Inbox</h1>
+                    <h1 className="font-serif text-[26px] font-medium text-navy">Note Inbox</h1>
                     <div className="flex gap-2">
                         <button onClick={() => void exportJson()} className="rounded-[6px] border border-line px-2.5 py-1 text-[12px] text-ink/70 transition-colors hover:border-navy hover:text-navy">
                             Export JSON
@@ -52,8 +52,8 @@ export default function Index({ notes }: { notes: Note[] }) {
                 </div>
                 <p className="mt-1 text-[13px] text-ink/50">
                     {notes.length === 0
-                        ? 'Notes the agent wrote, waiting for review.'
-                        : notes.length + ' agent notes waiting for review.'}
+                        ? 'Notes the agent wrote, waiting for review. Taste rules are reviewed on the Taste page.'
+                        : notes.length + ' agent notes waiting for review. Taste rules are reviewed on the Taste page.'}
                 </p>
 
                 {notes.length === 0 ? (

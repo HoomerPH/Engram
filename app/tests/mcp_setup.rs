@@ -1,4 +1,4 @@
-use app::http::handlers::mcp_setup::{app_files_info, harness_configs, parse_app_url, rewrite_env_lines};
+use app::http::handlers::mcp_setup::{app_files_info, harness_configs, parse_app_url, project_info};
 use laravel::testing::prelude::*;
 
 const URL: &str = "http://localhost:8000/api/mcp";
@@ -64,26 +64,30 @@ async fn harness_configs_use_the_given_url(app: Application) {
 async fn parse_app_url_extracts_host_and_port(app: Application) {
     let _ = app;
     assert_eq!(parse_app_url("http://localhost:8000"), ("localhost".to_string(), 8000));
-    assert_eq!(parse_app_url("http://127.0.0.1:18099"), ("127.0.0.1".to_string(), 18099));
+    assert_eq!(
+        parse_app_url("http://127.0.0.1:18099"),
+        ("127.0.0.1".to_string(), 18099)
+    );
     assert_eq!(parse_app_url("http://127.0.0.1"), ("127.0.0.1".to_string(), 8000));
     assert_eq!(parse_app_url(""), ("127.0.0.1".to_string(), 8000));
     assert_eq!(parse_app_url("garbage"), ("127.0.0.1".to_string(), 8000));
 }
 
 #[laravel::test]
-async fn rewrite_env_lines_replaces_and_appends_endpoint(app: Application) {
+async fn project_info_reports_registry_without_secrets(app: Application) {
     let _ = app;
-    let before = "APP_NAME=Engram\nAPP_URL=http://localhost:8000\nFOO=bar\n";
-    let after = rewrite_env_lines(before, "127.0.0.1", 18099);
-    assert!(after.contains("APP_URL=http://127.0.0.1:18099"), "{after}");
-    assert!(after.contains("SERVER_HOST=127.0.0.1"), "{after}");
-    assert!(after.contains("SERVER_PORT=18099"), "{after}");
-    assert!(after.contains("FOO=bar"), "{after}");
-    assert_eq!(after.lines().count(), 5, "{after}");
-
-    let replaced = rewrite_env_lines(&after, "localhost", 8000);
-    assert!(replaced.contains("SERVER_PORT=8000"), "{replaced}");
-    assert_eq!(replaced.lines().count(), 5, "{replaced}");
+    let home = std::env::temp_dir().join(format!("engram-project-info-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&home);
+    app::projects::register_project(&home, "alpha", None).unwrap();
+    let info = project_info(&home, "alpha");
+    assert_eq!(info["slug"], "alpha");
+    assert!(
+        info["registry_path"].as_str().unwrap().ends_with("registry.json"),
+        "{info}"
+    );
+    assert_eq!(info["projects"][0]["slug"], "alpha");
+    assert!(info["projects"][0]["port"].as_u64().unwrap() >= 18200, "{info}");
+    let _ = std::fs::remove_dir_all(&home);
 }
 
 #[laravel::test]
@@ -92,7 +96,10 @@ async fn app_files_info_reports_paths_without_secrets(app: Application) {
     let home = std::env::temp_dir().join("engram-files-info-test");
     let vault = home.join("vault");
     let info = app_files_info(&home, &vault);
-    assert!(info["home"].as_str().unwrap().ends_with("engram-files-info-test"), "{info}");
+    assert!(
+        info["home"].as_str().unwrap().ends_with("engram-files-info-test"),
+        "{info}"
+    );
     assert_eq!(info["database_exists"], false);
     assert!(info["vault_path"].as_str().unwrap().ends_with("/vault"), "{info}");
     assert!(info.get("APP_KEY").is_none(), "must never expose secrets: {info}");

@@ -90,7 +90,7 @@ pub async fn pack(task: &str, scope: &str, budget: usize) -> laravel::Result<Str
     let mut out = String::new();
 
     let mut preferences: Vec<Preference> = Preference::query()
-        .filter(Preference::superseded_by.is_null())
+        .filter(Preference::superseded_by.is_null() & Preference::status.eq("approved"))
         .order_by(Preference::confidence.desc())
         .get()
         .await?

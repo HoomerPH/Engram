@@ -50,7 +50,7 @@ export default function CommandPalette({ open, onClose, theme, onCycleTheme, onN
         { key: 'notes', label: 'Go to Notes', hint: '/notes', run: () => router.visit('/notes') },
         { key: 'graph', label: 'Go to Graph', hint: '/graph', run: () => router.visit('/graph') },
         { key: 'taste', label: 'Go to Taste', hint: '/taste', run: () => router.visit('/taste') },
-        { key: 'inbox', label: 'Go to Memory Inbox', hint: '/memory-inbox', run: () => router.visit('/memory-inbox') },
+        { key: 'inbox', label: 'Go to Note Inbox', hint: '/memory-inbox', run: () => router.visit('/memory-inbox') },
         { key: 'mcp', label: 'Go to MCP Setup', hint: '/mcp-setup', run: () => router.visit('/mcp-setup') },
         { key: 'trash', label: 'Go to Trash', hint: '/trash', run: () => router.visit('/trash') },
         { key: 'theme', label: 'Cycle theme', hint: theme, run: onCycleTheme },

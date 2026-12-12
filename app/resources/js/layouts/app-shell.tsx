@@ -9,6 +9,7 @@ interface SharedProps {
     notes_count: number;
     inbox_count: number;
     unreviewed_count: number;
+    taste_pending_count: number;
 }
 
 const THEMES = ['auto', 'light', 'dim', 'dark'] as const;
@@ -89,8 +90,8 @@ export default function AppShell({ children, context }: { children: ReactNode; c
         { label: 'Inbox', href: '/inbox', count: shared.inbox_count ?? 0 },
         { label: 'Notes', href: '/notes' },
         { label: 'Graph', href: '/graph' },
-        { label: 'Taste', href: '/taste' },
-        { label: 'Memory Inbox', href: '/memory-inbox', count: shared.unreviewed_count ?? 0 },
+        { label: 'Taste', href: '/taste', count: shared.taste_pending_count ?? 0 },
+        { label: 'Note Inbox', href: '/memory-inbox', count: shared.unreviewed_count ?? 0 },
         { label: 'MCP Setup', href: '/mcp-setup' },
         { label: 'Trash', href: '/trash' },
     ];

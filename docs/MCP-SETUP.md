@@ -1,50 +1,78 @@
 # MCP Setup for Agent Harnesses
 
-Engram speaks MCP (Model Context Protocol) over HTTP at
-`http://localhost:8000/api/mcp`. Any MCP client that can reach that URL
-gets the same tools: `context`, `memory_search`, `memory_read`,
+Engram runs **one instance per project**: each project gets its own
+port, vault and database, so memories, notes, taste and episodes
+never cross projects. An instance speaks MCP (Model Context
+Protocol) over HTTP at `http://127.0.0.1:<instance-port>/api/mcp`
+(the port is assigned once by `project:init` and stored in the
+registry). Any MCP client that can reach that URL gets the same
+tools: `context`, `memory_search`, `memory_read`,
 `memory_write`, `memory_forget`, `episode_save`, `taste_record`,
 `taste_list`, `taste_propose`, `note_create`, `note_search`,
-`vault_index`, `memory_export`, `app_info` (app paths/layout).
+`vault_index`, `memory_export`, `app_info` (app paths/layout),
+`taste_approve`, `taste_reject`, `taste_delete`, `inbox_review`
+(agent notes), `note_delete` (to Trash), `observation_delete`.
+
 
 Prerequisites:
 
-- The Engram server is running: `laravel dev` in `app/`, `cargo run`
-  in `app/`, or the desktop app (closing its window hides it to the
-  tray and the server stays up for agents).
+- The project's Engram instance is running: the desktop (tray)
+  supervisor starts every registered project at login, or run one
+  headless with `engram project:serve <slug>`. (Legacy single-instance
+  dev via `laravel dev` in `app/` still works against `app/.env`.)
+
 - Python 3 (only for the setup script and the stdio bridge).
 
-## Quick setup (recommended)
+## Quick setup: register the project (recommended)
 
-From the repo root:
+One command per repo - from the server CLI (`cargo run -- project:init <slug>`
+in dev, `engram project:init <slug>` from an install) or the tray
+app's **Register Project...**:
 
-```powershell
-# Windows: configure every harness (use -DryRun to preview first)
-scripts/setup-mcp.ps1
-scripts/setup-mcp.ps1 -DryRun
-```
+    engram project:init my-project
+    # run inside the repo, or: engram project:init my-project --repo=/path/to/repo
 
-```bash
-# macOS / Linux
-scripts/setup-mcp.sh all
-scripts/setup-mcp.sh all --dry-run
-```
+It:
 
-Equivalent direct invocation (all platforms):
+- allocates a permanent port (first free from 18200, bind-checked)
+  in `~/.engram/registry.json`,
+- creates the central store `~/.engram/projects/<slug>/` (vault +
+  `engram.sqlite`) and migrates the database,
+- points the repo's harness configs at the instance: creates
+  `.mcp.json`, and merges an `engram` entry into harness config
+  files that already exist in the repo (`.cursor/mcp.json`,
+  `.vscode/mcp.json`, `opencode.json`, `kilo.json`), leaving
+  unparseable (JSONC) files untouched with a note.
 
-```bash
-python scripts/mcp_setup.py --harness all
-python scripts/mcp_setup.py --harness claude-code,cursor --dry-run
-```
+The tray supervisor starts every registered project at login,
+restarts crashed servers with backoff, and picks up registry
+changes live. Headless equivalents:
 
-The script health-checks the server, then merges an `engram` entry
-into each harness's config (preserving other servers already there).
-Project-local configs are committed in this repo; per-user configs
-(Claude Desktop, Windsurf/Devin) are written to their standard
-locations. Zed's settings file is JSONC, so the script prints the
-snippet instead of editing it.
+    engram project:list
+    engram project:serve my-project   # foreground server for one project
+    engram project:rm my-project      # unregister (store kept on disk, never deleted)
 
-Then restart the harness (or reload its MCP servers).
+Then restart the harness (or reload its MCP servers) in that repo.
+
+Manual fallback (same per-repo files, no instance creation):
+
+    python scripts/mcp_setup.py --harness all --url http://127.0.0.1:<instance-port>/api/mcp
+
+`--harness all` now means project-scope harnesses only. Global-scope
+harnesses install only when named explicitly (with a warning).
+
+## Removing old global installs
+
+The previous model installed one shared instance into global harness
+configs, so every repo's agents talked to the same memories. Strip
+those entries (per-repo configs are untouched):
+
+    python scripts/mcp_setup.py --clean-globals [--dry-run]
+
+Covers Claude Desktop, Windsurf/Devin, Kilo VS Code legacy, Hermes,
+Codex, Zed (manual: JSONC), and user-level OpenCode/Kilo/Claude
+Code/Cursor/CommandCode configs. Then register each repo as above.
+
 
 ## Per-harness notes
 
@@ -52,8 +80,7 @@ Then restart the harness (or reload its MCP servers).
 
 `opencode.json` at the repo root registers Engram as a remote server.
 Restart OpenCode after the server is up; the `engram` tools appear in
-sessions opened in this repo (and you can copy the same block into a
-user config for all projects).
+sessions opened in this repo (Per-repo only: a user-level/global opencode config would point every repo at this one instance.).
 
 ### Claude Code
 
@@ -62,17 +89,13 @@ Project config committed at `.mcp.json`:
 ```json
 {
   "mcpServers": {
-    "engram": { "type": "http", "url": "http://localhost:8000/api/mcp" }
+    "engram": { "type": "http", "url": "http://127.0.0.1:<instance-port>/api/mcp" }
   }
 }
 ```
 
 Claude Code asks for approval before using project-scoped servers.
-For a user-level entry instead:
-
-```bash
-claude mcp add --transport http -s user engram http://localhost:8000/api/mcp
-```
+Keep it project-scoped: a user-level entry (`claude mcp add -s user ...`) serves every repo from one instance and breaks isolation.
 
 Note: an entry with `url` but no `"type": "http"` is treated as a
 stdio server and skipped with an error.
@@ -81,7 +104,7 @@ stdio server and skipped with an error.
 
 Project config committed at `.cursor/mcp.json` (`url` +
 `"transportType": "http"`). Refresh MCP servers in Cursor settings
-after editing. Global config: `~/.cursor/mcp.json`.
+after editing. Keep it project-scoped; a global `~/.cursor/mcp.json` entry would serve every repo from this instance.
 
 ### VS Code (Copilot)
 
@@ -102,33 +125,33 @@ Python standard library only) in:
 - Linux: `~/.config/Claude/claude_desktop_config.json`
 
 The bridge forwards each JSON-RPC message to Engram over HTTP.
-Restart Claude Desktop after setup. (The "custom connector" UI is
+Restart Claude Desktop after setup. Note this config is global-only: the bridge always forwards to the instance in the snippet, whichever project you are in. (The "custom connector" UI is
 oriented at public HTTPS servers and is not a fit for localhost.)
 
 ### Windsurf / Devin Desktop
 
 Both read `mcp_config.json` with an entry like
-`{"mcpServers": {"engram": {"url": "http://localhost:8000/api/mcp"}}}`.
+`{"mcpServers": {"engram": {"url": "http://127.0.0.1:<instance-port>/api/mcp"}}}`.
 The setup script writes both locations (legacy Windsurf
 `~/.codeium/windsurf/` and Devin `%APPDATA%\devin\` /
-`~/.config/devin/`), then press refresh in the MCP panel.
+`~/.config/devin/`), then press refresh in the MCP panel. Caution: this config is global-only, so it reaches this one instance from every repo.
 
 ### Zed
 
-Zed supports remote servers directly. Merge into your settings file
+Zed supports remote servers directly (global settings - the entry reaches this instance from every project). Merge into your settings file
 (`zed: open settings file`):
 
 ```json
 {
   "context_servers": {
-    "engram": { "url": "http://localhost:8000/api/mcp" }
+    "engram": { "url": "http://127.0.0.1:<instance-port>/api/mcp" }
   }
 }
 ```
 
 ### Any other MCP client
 
-- HTTP-capable: point it at `http://localhost:8000/api/mcp`.
+- HTTP-capable: point it at `http://127.0.0.1:<instance-port>/api/mcp`.
 - Stdio-only: launch the bridge instead:
   `python mcp-bridge/engram_mcp_bridge.py`
   (override the endpoint with the `ENGRAM_MCP_URL` environment variable).
@@ -136,8 +159,7 @@ Zed supports remote servers directly. Merge into your settings file
 ### Kilo
 
 Kilo CLI is an OpenCode fork and uses the same shape: project config
-committed at `kilo.json` (`mcp` -> `engram` -> `type: "remote"`), or
-global `~/.config/kilo/kilo.json`. The legacy Kilo VS Code extension
+committed at `kilo.json` (`mcp` -> `engram` -> `type: "remote"`). Keep it project-scoped; the global kilo config would serve every repo from one instance. The legacy Kilo VS Code extension
 instead reads stdio servers from `mcp_settings.json` in VS Code's
 global storage (`Code/User/globalStorage/kilocode.kilocode/`; the
 folder name varies by VS Code flavor), so the setup script's
@@ -151,10 +173,10 @@ The setup script merges:
 ```yaml
 mcp_servers:
   engram:
-    url: "http://localhost:8000/api/mcp"
+    url: "http://127.0.0.1:<instance-port>/api/mcp"
 ```
 
-Restart Hermes; its tools appear prefixed `mcp_engram_*`. (Hermes
+Restart Hermes; its tools appear prefixed `mcp_engram_*`. Caution: Hermes config is global-only, so Hermes always talks to the instance in this snippet, whichever repo launched it. (Hermes
 also accepts stdio `command` entries — the bridge works there too.)
 
 ### Command Code
@@ -163,9 +185,10 @@ Command Code's project scope is the same root `.mcp.json` Claude Code
 uses, so the committed file already covers project scope. Equivalents:
 
 ```bash
-cmd mcp add --transport http --scope project engram http://localhost:8000/api/mcp
-cmd mcp add --transport http --scope user engram http://localhost:8000/api/mcp
+cmd mcp add --transport http --scope project engram http://127.0.0.1:<instance-port>/api/mcp
 ```
+
+A `--scope user` install is global and breaks per-project isolation.
 
 ### Muse
 
@@ -174,31 +197,34 @@ Codex (CLI, IDE extension, and desktop app share one config) reads
 
 ```toml
 [mcp_servers.engram]
-url = "http://localhost:8000/api/mcp"
+url = "http://127.0.0.1:<instance-port>/api/mcp"
 ```
 
-Or use the CLI: `codex mcp add engram --url http://localhost:8000/api/mcp`.
+Or use the CLI: `codex mcp add engram --url http://127.0.0.1:<instance-port>/api/mcp`.
 Verify with `/mcp` inside Codex. Project-scoped `.codex/config.toml`
-only loads for trusted projects.
-## Changing the server port
+only loads for trusted projects. The shared `~/.codex/config.toml` is global scope: every repo using Codex would reach this one instance.
+## Ports and the registry
 
-Port 8000 is heavily contended on dev machines. To move Engram:
+Ports are assigned once by `project:init` (first free port from
+18200, bind-checked) and stored in `~/.engram/registry.json`
+(`ENGRAM_HOME` overrides the home directory). The supervisor always
+binds the registered port, so per-repo MCP URLs never rot.
 
-1. Open the **MCP Setup** page in the app and use the Host/Port form
-   (it checks the port is free, then writes `SERVER_HOST`,
-   `SERVER_PORT`, and `APP_URL` to `.env`).
-   Equivalent by hand: edit those three keys in the server home
-   `.env` (see "App files" below).
-2. Restart Engram (quit the tray app and reopen it, or restart
-   `laravel dev`).
-3. Regenerate agent configs against the new endpoint:
-   `python scripts/mcp_setup.py --harness all --url http://127.0.0.1:<new-port>/api/mcp`,
-   then restart your agents.
+To move a project to another port: edit `port` in registry.json
+(unique and free), restart the supervisor (or re-run
+`project:serve`), and update the repo harness configs - or
+`project:rm <slug>` then `project:init <slug>` again (vault and DB
+are kept; a fresh port is allocated and configs rewritten).
 
 The bind host stays `127.0.0.1`: binding the name `localhost` can
 resolve to IPv6-only on some systems, leaving IPv4 clients refused.
-The desktop shell reads the configured endpoint from `.env` at
-launch, so tray/MCP behavior follows the same setting.
+
+Legacy single-instance dev (no registry): `laravel dev` in `app/`
+still works against `app/.env` (`SERVER_HOST` / `SERVER_PORT` /
+`APP_URL` as in `.env.example`); point those keys (plus
+`VAULT_PATH` / `DATABASE_URL`) at a registered instance to develop
+against it directly.
+
 
 ## App files: inspect and customize
 
@@ -211,19 +237,20 @@ filesystem-capable agent such as Hermes can locate everything itself.
 | --- | --- | --- |
 | Server home | `app/` in the repo | `%LOCALAPPDATA%\Engram\` |
 | Config | `app/.env` | `<home>\.env` (generated on first run; contains `APP_KEY` — treat as secret, don't paste it into chats) |
-| Database | `<home>\storage\app\engram.sqlite` | same relative path under the install dir |
+| Database (per project) | `~/.engram/projects/<slug>/engram.sqlite` (legacy dev: `app/storage/app/engram.sqlite`) | same central store under the user profile |
 | Logs | `<home>\storage\logs\` | same |
-| Vault (notes) | repo `vault/` (via `VAULT_PATH`) | `Documents\EngramVault` by default |
+| Vault (notes, per project) | `~/.engram/projects/<slug>/vault/` (legacy dev: repo `vault/` via `VAULT_PATH`) | same central store |
+| Registry | `~/.engram/registry.json` (slug -> port/repo per project) | same |
 | Bundled assets | `app/public`, `app/database`, `app/resources` | copies inside the install dir |
 
 Customization notes:
 
-- `.env`, `storage/`, and the vault **persist across upgrades**;
+- `.env`, `storage/`, the vault and `~/.engram/` (registry + per-project stores) **persist across upgrades**;
   bundled `public/`, `database/`, and `resources/` are overwritten
   by newer installers — don't edit those in the install dir.
 - Safe to edit with the server stopped: vault markdown (reindexed on
-  next save/boot), `.env` config keys (port above, `VAULT_PATH`,
-  embedding settings), and the SQLite DB with any SQLite client
+  next save/boot), `.env` config keys (`VAULT_PATH`, embedding settings; ports live in the registry),
+  and the SQLite DB with any SQLite client
   (copy the `-wal` file along, or checkpoint first).
 - Logs under `storage/logs/` (dev) / the redirect files the shell
   writes are the first place to look when an agent connection fails.

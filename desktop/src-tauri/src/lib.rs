@@ -1,6 +1,8 @@
 use std::collections::HashMap;
 use std::error::Error;
 use std::fs::OpenOptions;
+#[cfg(windows)]
+use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::Mutex;
@@ -298,6 +300,13 @@ fn instance_env(home: &Path, entry: &ProjectEntry) -> Vec<(String, String)> {
     ]
 }
 
+/// Windows: spawn console-subsystem children without a console window.
+/// The server binary is a console app; from this GUI parent each spawn
+/// would otherwise pop a terminal (and closing it kills the server,
+/// which the supervisor then restarts - terminal loop).
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
 fn backoff_delay(restarts: u32) -> Duration {
     let shift = restarts.min(6);
     Duration::from_secs(1u64 << shift).min(Duration::from_secs(60))
@@ -316,6 +325,8 @@ fn run_sidecar_once(
         .current_dir(server_home_path)
         .env("ENGRAM_HOME", fwd(home))
         .envs(envs);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_NO_WINDOW);
     match command.status() {
         Ok(status) => status.success(),
         Err(error) => {
@@ -365,13 +376,16 @@ fn spawn_project(server_home_path: &Path, home: &Path, managed: &mut ManagedProj
         return;
     };
     let exe = sidecar_exe_path(server_home_path);
-    let spawned = Command::new(&exe)
+    let mut spawn_command = Command::new(&exe);
+    spawn_command
         .current_dir(server_home_path)
         .envs(instance_env(home, &entry))
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout))
-        .stderr(Stdio::from(stderr))
-        .spawn();
+        .stderr(Stdio::from(stderr));
+    #[cfg(windows)]
+    spawn_command.creation_flags(CREATE_NO_WINDOW);
+    let spawned = spawn_command.spawn();
     match spawned {
         Ok(child) => {
             eprintln!(
